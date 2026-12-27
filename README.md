@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/banner.webp" alt="Snap: take a screenshot, draw on it, done"></p>
 
-<p align="center"><b><a href="https://github.com/matisseduffield/snap/releases/latest/download/Snap.exe">Download for Windows</a></b><br>
+<p align="center"><a href="https://github.com/matisseduffield/snap/releases/latest/download/Snap.exe"><img src="docs/download.webp" width="260" alt="Download for Windows"></a><br>
 <sub>One small program. No installer, no account, nothing online.</sub></p>
 
 - **Print Screen,** then drag an area or click a window.
@@ -8,7 +8,7 @@
 - **You choose what happens next:** copied, saved, both, or it asks.
 - **Read the text** in a picture, or pick a colour off the screen.
 
-<p align="center"><img src="docs/taking%20a%20shot.png" width="760" alt="Taking a shot"></p>
+<p align="center"><img src="docs/taking.webp" width="100%" align="top" alt="Take it: Drag, or click a window"><img src="docs/drawing.webp" width="100%" align="top" alt="Draw on it: Arrows, steps, highlights and blur, before it's even saved"></p>
 
 Windows uses Print Screen too. Snap takes it only while it runs, and the keys can be changed in its settings.
 
@@ -21,3 +21,14 @@ With Rust 1.95 or newer: `cargo build --release`. More in the [notes](docs/notes
 ## Licence
 
 [MIT](LICENSE). Taking a shot works much like in [ShareX](https://getsharex.com), but none of its code is in here and the two aren't connected. Other people's code is listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
+
+<br>
+
+<p align="center"><sub>More small apps for the taskbar</sub><br>
+<a href="https://github.com/matisseduffield/stash"><img src="https://raw.githubusercontent.com/matisseduffield/stash/main/assets/icon.png" width="48" title="Stash" alt="Stash: passwords and codes"></a>
+<a href="https://github.com/matisseduffield/charge"><img src="https://raw.githubusercontent.com/matisseduffield/charge/main/assets/icon.png" width="48" title="Charge" alt="Charge: battery levels"></a>
+<a href="https://github.com/matisseduffield/mixer"><img src="https://raw.githubusercontent.com/matisseduffield/mixer/main/assets/icon.png" width="48" title="Mixer" alt="Mixer: volume for each app"></a>
+<a href="https://github.com/matisseduffield/swap"><img src="https://raw.githubusercontent.com/matisseduffield/swap/main/assets/icon.png" width="48" title="Swap" alt="Swap: Steam accounts"></a>
+<a href="https://github.com/matisseduffield/clips"><img src="https://raw.githubusercontent.com/matisseduffield/clips/main/assets/icon.png" width="48" title="Clips" alt="Clips: clipboard history"></a>
+<a href="https://github.com/matisseduffield/scenes"><img src="https://raw.githubusercontent.com/matisseduffield/scenes/main/assets/icon.png" width="48" title="Scenes" alt="Scenes: sound, screens and apps"></a>
+<a href="https://github.com/matisseduffield/tidy"><img src="https://raw.githubusercontent.com/matisseduffield/tidy/main/assets/icon.png" width="48" title="Tidy" alt="Tidy: drives and startup"></a></p>
