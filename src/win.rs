@@ -1,0 +1,555 @@
+//! The real PC: its screens and windows, the clipboard, keys that work everywhere, and reading what's on a picture.
+
+use crate::{
+    keys::{Combo, Heard, Job},
+    machine::{Grab, Machine, Pane, PinLook, secret_parts},
+    marks::Box2,
+    names::When,
+};
+use image::RgbaImage;
+use std::{
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+    sync::{Arc, Mutex, mpsc},
+    thread::JoinHandle,
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{Dwm::*, Gdi::*},
+    System::{
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        DataExchange::*,
+        LibraryLoader::GetModuleHandleW,
+        Memory::*,
+        SystemInformation::GetLocalTime,
+        Threading::*,
+        Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+    },
+    UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+};
+
+mod keys;
+mod pins;
+
+pub(crate) fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn text(from: &[u16]) -> String {
+    String::from_utf16_lossy(&from[..from.iter().position(|c| *c == 0).unwrap_or(from.len())])
+}
+
+fn box2(rect: RECT) -> Box2 {
+    Box2::new(rect.left, rect.top, rect.right, rect.bottom)
+}
+
+/// For as long as it's there, this thread may use the parts of Windows that need it.
+struct Com(bool);
+
+impl Com {
+    fn new() -> Self {
+        Self(unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) } >= 0)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+fn open(what: &str, with: Option<&str>) {
+    let with = with.map(wide);
+    unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(what).as_ptr(), with.as_ref().map_or(null(), |w| w.as_ptr()), null(), SW_SHOWNORMAL) };
+}
+
+// ------------------------------------------------------------ the screens
+
+/// The dots of a part of the desktop, blue first, and the pointer on top if it's wanted.
+fn dots(at: Box2, pointer: bool) -> Option<Vec<u8>> {
+    let (w, h) = (at.wide(), at.high());
+    unsafe {
+        let screen = GetDC(null_mut());
+        let memory = CreateCompatibleDC(screen);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..std::mem::zeroed() };
+        let mut bits = null_mut();
+        let bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        let mut found = None;
+        if !bitmap.is_null() && !bits.is_null() {
+            let before = SelectObject(memory, bitmap);
+            if BitBlt(memory, 0, 0, w, h, screen, at.left, at.top, SRCCOPY | CAPTUREBLT) != 0 {
+                if pointer {
+                    draw_pointer(memory, at);
+                }
+                GdiFlush();
+                found = Some(std::slice::from_raw_parts(bits.cast::<u8>(), w as usize * h as usize * 4).to_vec());
+            }
+            SelectObject(memory, before);
+        }
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(null_mut(), screen);
+        found
+    }
+}
+
+unsafe fn draw_pointer(on: HDC, at: Box2) {
+    unsafe {
+        let mut now: CURSORINFO = std::mem::zeroed();
+        now.cbSize = size_of::<CURSORINFO>() as u32;
+        if GetCursorInfo(&mut now) == 0 || now.flags != CURSOR_SHOWING {
+            return;
+        }
+        let mut about: ICONINFO = std::mem::zeroed();
+        if GetIconInfo(now.hCursor, &mut about) != 0 {
+            let (x, y) = (now.ptScreenPos.x - about.xHotspot as i32 - at.left, now.ptScreenPos.y - about.yHotspot as i32 - at.top);
+            DrawIconEx(on, x, y, now.hCursor, 0, 0, 0, null_mut(), DI_NORMAL);
+            DeleteObject(about.hbmMask);
+            DeleteObject(about.hbmColor);
+        }
+    }
+}
+
+fn screens() -> Vec<Box2> {
+    unsafe extern "system" fn one(_: HMONITOR, _: HDC, rect: *mut RECT, all: LPARAM) -> i32 {
+        unsafe { (*(all as *mut Vec<Box2>)).push(box2(*rect)) };
+        1
+    }
+    let mut all: Vec<Box2> = Vec::new();
+    unsafe { EnumDisplayMonitors(null_mut(), null(), Some(one), &raw mut all as LPARAM) };
+    // The main one always starts at nought, and is the first.
+    all.sort_by_key(|screen| ((screen.left, screen.top) != (0, 0), screen.left, screen.top));
+    all
+}
+
+/// Where it really is, without the shadow's room that Windows counts to it.
+fn frame(window: HWND) -> Option<Box2> {
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        let size = size_of::<RECT>() as u32;
+        if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut rect).cast(), size) != 0 && GetWindowRect(window, &mut rect) == 0 {
+            return None;
+        }
+        Some(box2(rect)).filter(|area| area.wide() > 4 && area.high() > 4)
+    }
+}
+
+fn class(window: HWND) -> String {
+    let mut name = [0u16; 128];
+    unsafe { GetClassNameW(window, name.as_mut_ptr(), 128) };
+    text(&name)
+}
+
+/// The name of the program it belongs to, without its ending.
+fn app(window: HWND) -> String {
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(window, &mut id);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if process.is_null() {
+            return String::new();
+        }
+        let (mut path, mut long) = ([0u16; 1024], 1024);
+        let there = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut long);
+        CloseHandle(process);
+        if there == 0 {
+            return String::new();
+        }
+        let stem = Path::new(&text(&path)).file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut letters = stem.chars();
+        letters.next().map(|first| first.to_uppercase().collect::<String>() + letters.as_str()).unwrap_or_default()
+    }
+}
+
+fn is_desktop(window: HWND) -> bool {
+    matches!(class(window).as_str(), "Progman" | "WorkerW")
+}
+
+/// Every window that can be seen, the one in front first, each with its parts.
+fn panes(screens: &[Box2]) -> Vec<Pane> {
+    struct Looking<'a> { all: Vec<Pane>, screens: &'a [Box2], front: HWND }
+    unsafe extern "system" fn part(window: HWND, all: LPARAM) -> i32 {
+        let (all, of) = unsafe { &mut *(all as *mut (Vec<Pane>, Box2)) };
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { IsWindowVisible(window) != 0 && GetWindowRect(window, &mut rect) != 0 } {
+            let area = box2(rect).meet(*of);
+            if area.wide() > 8 && area.high() > 8 && area != *of {
+                all.push(Pane { area, part: true, ..Default::default() });
+            }
+        }
+        i32::from(all.len() < 400)
+    }
+    unsafe extern "system" fn one(window: HWND, all: LPARAM) -> i32 {
+        let looking = unsafe { &mut *(all as *mut Looking) };
+        unsafe {
+            if IsWindowVisible(window) == 0 || IsIconic(window) != 0 {
+                return 1;
+            }
+            let mut cloaked = 0u32;
+            DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4);
+            let mut whose = 0;
+            GetWindowThreadProcessId(window, &mut whose);
+            if cloaked != 0 || whose == GetCurrentProcessId() {
+                return 1;
+            }
+            let how = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+            let Some(area) = frame(window) else { return 1 };
+            // Something see-through that lies over a whole screen isn't what anyone points at. Some taskbars and overlays do that.
+            let over_all = looking.screens.iter().any(|screen| area.meet(*screen) == *screen);
+            let sheet = how & WS_EX_TRANSPARENT != 0 || over_all && window != looking.front && !is_desktop(window) && how & (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP) != 0;
+            if sheet {
+                return 1;
+            }
+            let mut title = [0u16; 256];
+            GetWindowTextW(window, title.as_mut_ptr(), 256);
+            let title = if is_desktop(window) { String::new() } else { text(&title) };
+            looking.all.push(Pane { area, title, app: if is_desktop(window) { "Desktop".into() } else { app(window) }, part: false });
+            let mut parts = (Vec::<Pane>::new(), area);
+            if !is_desktop(window) {
+                EnumChildWindows(window, Some(part), &raw mut parts as LPARAM);
+            }
+            looking.all.append(&mut parts.0);
+        }
+        1
+    }
+    let mut looking = Looking { all: Vec::new(), screens, front: unsafe { GetForegroundWindow() } };
+    unsafe { EnumWindows(Some(one), &raw mut looking as LPARAM) };
+    looking.all
+}
+
+fn grab(pointer: bool, hide_secrets: bool) -> Result<Grab, String> {
+    let all = screens();
+    let first = *all.first().ok_or("There’s no screen")?;
+    let whole = all.iter().fold(first, |a, b| Box2::new(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom)));
+    let front = unsafe { GetForegroundWindow() };
+    // Asked before the picture is taken, as a window may move in between either way and this is the slower one.
+    let mut panes = panes(&all);
+    let mut bytes = dots(whole, pointer).ok_or("Windows wouldn’t let that be shot")?;
+    let mut at = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut at) };
+    let fills = (!front.is_null() && !is_desktop(front)).then(|| frame(front)).flatten();
+    let framed = unsafe { GetWindowLongPtrW(front, GWL_STYLE) } as u32 & WS_CAPTION == WS_CAPTION;
+    let game = !framed && fills.is_some_and(|area| all.iter().any(|screen| area.meet(*screen) == *screen));
+
+    let move_it = |area: Box2| area.moved(-whole.left, -whole.top);
+    for pane in &mut panes {
+        pane.area = move_it(pane.area);
+    }
+    for dot in bytes.chunks_exact_mut(4) {
+        dot.swap(0, 2);
+        dot[3] = 255;
+    }
+    let mut picture = RgbaImage::from_raw(whole.wide() as u32, whole.high() as u32, bytes).ok_or("Windows gave half a picture")?;
+    let size = move_it(whole);
+    if hide_secrets {
+        for part in secret_parts(&panes) {
+            let part = part.meet(size);
+            for y in part.top..part.bottom {
+                for x in part.left..part.right {
+                    picture.put_pixel(x as u32, y as u32, image::Rgba([0x20, 0x23, 0x25, 255]));
+                }
+            }
+        }
+    }
+    let front = fills.map(move_it);
+    Ok(Grab { picture, origin: (whole.left, whole.top), screens: all.into_iter().map(move_it).collect(), panes, front, pointer: (at.x - whole.left, at.y - whole.top), game })
+}
+
+// ------------------------------------------------------------ the clipboard
+
+/// Fills the clipboard with all of these at once: the number of each format, and its bytes.
+fn put(what: &[(u32, Vec<u8>)]) -> Result<(), String> {
+    const BUSY: &str = "Something else is using the clipboard";
+    unsafe {
+        // It belongs to a window, or some programs aren't told that it changed.
+        let owner = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), GetModuleHandleW(null()), null());
+        let opened = (0..20).any(|_| {
+            OpenClipboard(owner) != 0 || {
+                std::thread::sleep(Duration::from_millis(15));
+                false
+            }
+        });
+        if !opened {
+            DestroyWindow(owner);
+            return Err(BUSY.into());
+        }
+        EmptyClipboard();
+        let mut went = true;
+        for (format, bytes) in what {
+            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+            let to = if memory.is_null() { null_mut() } else { GlobalLock(memory) };
+            if to.is_null() {
+                went = false;
+                continue;
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast(), bytes.len());
+            GlobalUnlock(memory);
+            if SetClipboardData(*format, memory).is_null() {
+                GlobalFree(memory);
+                went = false;
+            }
+        }
+        CloseClipboard();
+        DestroyWindow(owner);
+        if went { Ok(()) } else { Err("Couldn’t copy that".into()) }
+    }
+}
+
+fn format(name: &str) -> u32 {
+    unsafe { RegisterClipboardFormatW(wide(name).as_ptr()) }
+}
+
+pub(crate) fn copy_picture(picture: &RgbaImage, quiet: bool) -> Result<(), String> {
+    use image::ImageEncoder;
+    const CF_DIB: u32 = 8;
+    let (w, h) = picture.dimensions();
+    let mut png = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut png, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
+    encoder.write_image(picture.as_raw(), w, h, image::ExtendedColorType::Rgba8).map_err(|e| e.to_string())?;
+    // From the bottom up, three bytes a dot, each line a multiple of four long: what even the oldest programs can read.
+    let line = (w as usize * 3).next_multiple_of(4);
+    let mut dib = Vec::with_capacity(40 + line * h as usize);
+    for part in [40u32, w, h] {
+        dib.extend(part.to_le_bytes());
+    }
+    dib.extend([1, 0, 24, 0]);
+    dib.extend([0u32, (line * h as usize) as u32, 0, 0, 0, 0].iter().flat_map(|part| part.to_le_bytes()));
+    for row in picture.rows().rev() {
+        let start = dib.len();
+        for dot in row {
+            let on_white = |c: u8| ((u16::from(c) * u16::from(dot[3]) + 255 * (255 - u16::from(dot[3]))) / 255) as u8;
+            dib.extend([on_white(dot[2]), on_white(dot[1]), on_white(dot[0])]);
+        }
+        dib.resize(start + line, 0);
+    }
+    let mut what = vec![(format("PNG"), png), (CF_DIB, dib)];
+    if quiet {
+        what.extend(hush());
+    }
+    put(&what)
+}
+
+/// What tells programs that watch the clipboard to leave this one alone.
+fn hush() -> [(u32, Vec<u8>); 2] {
+    ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory"].map(|name| (format(name), vec![0; 4]))
+}
+
+fn copy_words(words: &str, quiet: bool) -> Result<(), String> {
+    const CF_UNICODETEXT: u32 = 13;
+    let words = words.replace("\r\n", "\n").replace('\n', "\r\n");
+    let mut what = vec![(CF_UNICODETEXT, wide(&words).iter().flat_map(|c| c.to_le_bytes()).collect())];
+    if quiet {
+        what.extend(hush());
+    }
+    put(&what)
+}
+
+// ------------------------------------------------------------ reading
+
+/// What Windows can read on a picture, line by line. All of it happens on this PC.
+fn read(picture: &RgbaImage) -> Result<Vec<String>, String> {
+    use windows::{
+        Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
+        Media::Ocr::OcrEngine,
+        Storage::Streams::DataWriter,
+    };
+    const NONE: &str = "Windows has no language to read with";
+    let most = OcrEngine::MaxImageDimension().map_err(|_| NONE)?.min(8000);
+    let (w, h) = picture.dimensions();
+    // Small letters are read better when they're twice as big.
+    let scale = 2.0f32.min(most as f32 / w.max(h) as f32);
+    let less = |many: u32| ((many as f32 * scale) as u32).clamp(40, most);
+    let bigger = image::imageops::resize(picture, less(w), less(h), image::imageops::FilterType::Triangle);
+    let bytes: Vec<u8> = bigger.pixels().flat_map(|dot| [dot[2], dot[1], dot[0], 255]).collect();
+    let found = || -> windows::core::Result<Vec<String>> {
+        let writer = DataWriter::new()?;
+        writer.WriteBytes(&bytes)?;
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, bigger.width() as i32, bigger.height() as i32)?;
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
+        let result = engine.RecognizeAsync(&bitmap)?.join()?;
+        result.Lines()?.into_iter().map(|line| line.Text().map(|text| text.to_string())).collect()
+    };
+    found().map_err(|_| NONE.into())
+}
+
+// ------------------------------------------------------------ asking for a place
+
+/// Windows' own dialog, for a folder or for a new file.
+fn ask(folder: bool, start: &Path) -> Option<PathBuf> {
+    use windows::{
+        Win32::{
+            System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            UI::Shell::{Common::COMDLG_FILTERSPEC, *},
+        },
+        core::{HSTRING, w},
+    };
+    let _com = Com::new();
+    let ask = || -> windows::core::Result<PathBuf> {
+        unsafe {
+            let place = |path: &Path| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path.as_os_str()), None);
+            let dialog: IFileDialog = if folder {
+                CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?.into()
+            } else {
+                CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?.into()
+            };
+            let how = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+            dialog.SetOptions(if folder { how | FOS_PICKFOLDERS } else { how | FOS_OVERWRITEPROMPT })?;
+            // Where that isn't there yet, the nearest that is.
+            if let Some(near) = start.ancestors().skip(usize::from(!folder)).find(|near| near.is_dir()).and_then(|near| place(near).ok()) {
+                dialog.SetFolder(&near)?;
+            }
+            if !folder {
+                let ending = start.extension().unwrap_or_default().to_string_lossy().into_owned();
+                let (name, all) = (HSTRING::from(ending.to_uppercase()), HSTRING::from(format!("*.{ending}")));
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(name.as_ptr()), pszSpec: windows::core::PCWSTR(all.as_ptr()) }])?;
+                dialog.SetFileName(&HSTRING::from(start.file_name().unwrap_or_default()))?;
+                dialog.SetDefaultExtension(&HSTRING::from(ending))?;
+                dialog.SetTitle(w!("Save the shot"))?;
+            } else {
+                dialog.SetTitle(w!("Where shots go"))?;
+            }
+            dialog.Show(None)?;
+            let chosen = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = chosen.to_string().map(PathBuf::from).map_err(|_| windows::core::Error::empty());
+            windows::Win32::System::Com::CoTaskMemFree(Some(chosen.0.cast()));
+            path
+        }
+    };
+    ask().ok()
+}
+
+fn when(at: &SYSTEMTIME) -> When {
+    When { year: at.wYear.into(), month: at.wMonth.into(), day: at.wDay.into(), hour: at.wHour.into(), minute: at.wMinute.into(), second: at.wSecond.into() }
+}
+
+// ------------------------------------------------------------ all of it together
+
+#[derive(Default)]
+pub struct Pc {
+    /// The thread that hears the keys, and its number for telling it to stop.
+    hearing: Mutex<Option<(u32, JoinHandle<()>)>>,
+}
+
+impl Machine for Pc {
+    fn grab(&self, pointer: bool, hide_secrets: bool) -> Result<Grab, String> {
+        grab(pointer, hide_secrets)
+    }
+
+    fn copy_picture(&self, picture: &RgbaImage, quiet: bool) -> Result<(), String> {
+        copy_picture(picture, quiet)
+    }
+
+    fn copy_words(&self, words: &str, quiet: bool) -> Result<(), String> {
+        copy_words(words, quiet)
+    }
+
+    fn read(&self, picture: &RgbaImage) -> Result<Vec<String>, String> {
+        read(picture)
+    }
+
+    fn pin(&self, picture: RgbaImage, at: (i32, i32), look: PinLook) {
+        pins::add(picture, at, look);
+    }
+
+    fn unpin_all(&self) {
+        pins::clear();
+    }
+
+    fn show(&self, file: &Path) {
+        let path = file.to_string_lossy().replace('/', "\\");
+        open("explorer.exe", Some(&format!("/select,\"{path}\"")));
+    }
+
+    fn open(&self, file: &Path) {
+        open(&file.to_string_lossy().replace('/', "\\"), None);
+    }
+
+    fn ask_file(&self, usual: &Path) -> Option<PathBuf> {
+        ask(false, usual)
+    }
+
+    fn ask_folder(&self, now: &Path) -> Option<PathBuf> {
+        ask(true, now)
+    }
+
+    /// If it doesn't fit there, Windows asks before deleting it for good.
+    fn bin(&self, file: &Path) -> Result<(), String> {
+        if !file.is_absolute() || !file.is_file() {
+            return Err("That file isn’t there".into());
+        }
+        let _com = Com::new();
+        // Backslashes only, and two noughts at the end: it's a list.
+        let from: Vec<u16> = file.as_os_str().encode_wide().map(|l| if l == u16::from(b'/') { u16::from(b'\\') } else { l }).chain([0, 0]).collect();
+        let mut order: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        order.wFunc = FO_DELETE;
+        order.pFrom = from.as_ptr();
+        order.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING) as u16;
+        let answer = unsafe { SHFileOperationW(&mut order) };
+        if answer == 0 && order.fAnyOperationsAborted == 0 { Ok(()) } else { Err("Windows wouldn’t move that".into()) }
+    }
+
+    fn pictures(&self) -> PathBuf {
+        unsafe {
+            let mut path = null_mut();
+            let found = SHGetKnownFolderPath(&FOLDERID_Pictures, 0, null_mut(), &mut path) == 0;
+            let folder = found.then(|| {
+                let long = (0..).take_while(|at| *path.add(*at) != 0).count();
+                PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(path, long)))
+            });
+            CoTaskMemFree(path.cast());
+            folder.or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Pictures"))).unwrap_or_default()
+        }
+    }
+
+    fn when(&self) -> When {
+        let mut now = unsafe { std::mem::zeroed() };
+        unsafe { GetLocalTime(&mut now) };
+        when(&now)
+    }
+
+    fn local(&self, unix: u64) -> When {
+        // Windows counts from 1601, in steps of a ten millionth of a second.
+        let since = (unix + 11_644_473_600) * 10_000_000;
+        let from = FILETIME { dwLowDateTime: since as u32, dwHighDateTime: (since >> 32) as u32 };
+        unsafe {
+            let (mut there, mut here) = (std::mem::zeroed(), std::mem::zeroed());
+            FileTimeToSystemTime(&from, &mut there);
+            SystemTimeToTzSpecificLocalTime(null(), &there, &mut here);
+            when(&here)
+        }
+    }
+
+    fn hear(&self, all: Vec<(Job, Combo)>, before_others: bool, tell: Arc<dyn Fn(Job) + Send + Sync>) -> Vec<(Job, Heard)> {
+        let mut hearing = self.hearing.lock().unwrap();
+        if let Some((id, thread)) = hearing.take() {
+            unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+            let _ = thread.join();
+        }
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let (send, answer) = mpsc::channel();
+        let thread = std::thread::spawn(move || keys::listen(&all, before_others, &*tell, &send));
+        let Ok((id, heard)) = answer.recv() else { return Vec::new() };
+        *hearing = Some((id, thread));
+        heard
+    }
+
+    fn next_key(&self) -> Option<Combo> {
+        std::thread::spawn(keys::next).join().ok().flatten()
+    }
+
+    fn move_pointer(&self, x: i32, y: i32) {
+        unsafe { SetCursorPos(x, y) };
+    }
+}
+
+/// Whether one of these is held down.
+fn held(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(key.into()) < 0 }
+}
