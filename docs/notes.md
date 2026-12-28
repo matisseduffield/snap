@@ -26,3 +26,5 @@ Rust 1.95 or newer: `cargo build --release`. The program is `target\release\snap
 `SNAP_PICTURES=<folder> SNAP_DESK=<a 1920x1080 png> cargo test pictures -- --ignored` draws every page without a window, on a made-up desktop.
 
 On Windows, `cargo run --example film_check` records without showing anything and says what came of it. With `-- --window` it opens a small window of its own and records that.
+
+In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.

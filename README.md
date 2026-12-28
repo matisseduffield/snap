@@ -10,7 +10,7 @@
 - **Scrolling shots** turn a long page into one picture, and any shot can be cropped.
 - **Read the text** in a picture, or pick a colour off the screen.
 
-<p align="center"><img src="docs/taking.webp" width="100%" align="top" alt="Take it: Drag, or click a window"><img src="docs/drawing.webp" width="100%" align="top" alt="Draw on it: Arrows, steps, highlights and blur, before it's even saved"><img src="docs/recording.webp" width="100%" align="top" alt="Record it: A video or a GIF of just that part, with sound if you like"><img src="docs/cropping.webp" width="100%" align="top" alt="Crop it: What's cut off stays until you're done"></p>
+<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Snap moving: drag an area, draw on it, or record it"><img src="docs/taking.webp" width="100%" align="top" alt="Take it: Drag, or click a window"><img src="docs/drawing.webp" width="100%" align="top" alt="Draw on it: Arrows, steps, highlights and blur, before it's even saved"><img src="docs/recording.webp" width="100%" align="top" alt="Record it: A video or a GIF of just that part, with sound if you like"><img src="docs/cropping.webp" width="100%" align="top" alt="Crop it: What's cut off stays until you're done"></p>
 
 Windows uses Print Screen too. Snap takes it only while it runs, and the keys can be changed in its settings.
 
