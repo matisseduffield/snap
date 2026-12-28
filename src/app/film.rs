@@ -274,8 +274,9 @@ impl App {
         if prefs.does(Task::Show) {
             self.machine.show(&file);
         }
+        let taken = Taken { picture: Arc::new(made.first), app, saved: Some(file), reel: Some((long, made.bytes)), game, ..Default::default() };
+        let sent = (prefs.does(Task::Link) && self.takes(taken.saved.as_deref())).then(|| taken.clone());
         if (prefs.does(Task::Card) && !game || prefs.asks() || made.but.is_some() || wrong.is_some()) && !self.open {
-            let taken = Taken { picture: Arc::new(made.first), app, saved: Some(file), reel: Some((long, made.bytes)), ..Default::default() };
             self.lay_card(Card::of(&self.ctx, taken, copied, None, false));
         } else if self.open {
             self.say("Saved");
@@ -284,6 +285,9 @@ impl App {
             self.say_bad(why);
         } else if let Some(but) = made.but {
             self.say(but);
+        }
+        if let Some(taken) = sent {
+            self.make_link(taken, false);
         }
     }
 
@@ -553,11 +557,13 @@ impl App {
     pub(super) fn throw(&mut self, file: &Path) {
         match self.machine.bin(file) {
             Ok(()) => {
+                let now = self.now();
+                let online = self.shots.all.iter().any(|shot| shot.file == file && shot.is_online(now));
                 self.drop_stills(|shot| shot.file == file);
                 self.shots.all.retain(|shot| shot.file != file);
                 let _ = self.shots.keep();
                 self.sound(Sound::Gone);
-                self.say("In the Recycle Bin");
+                self.say(if online { "In the Recycle Bin, but its link still works" } else { "In the Recycle Bin" });
             }
             Err(why) => self.say_bad(why),
         }

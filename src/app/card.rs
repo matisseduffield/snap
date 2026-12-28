@@ -3,6 +3,7 @@
 use super::*;
 use egui::{CornerRadius, CursorIcon, StrokeKind};
 use snap::prefs::{CardClick, Corner};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 const EDGE: f32 = 8.0;
 const FOOT: f32 = 44.0;
@@ -10,7 +11,7 @@ const TILES: f32 = 72.0;
 
 /// What's wanted with a shot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Wish { Draw, Copy, Pin, Words, Save, Play, Bin }
+pub enum Wish { Draw, Copy, Pin, Words, Save, Play, Bin, Link }
 
 impl Wish {
     pub fn look(self) -> (Icon, Color32, &'static str) {
@@ -22,6 +23,7 @@ impl Wish {
             Self::Save => (Icon::Save, LEAF, "Save"),
             Self::Play => (Icon::Play, BLUE, "Play"),
             Self::Bin => (Icon::Trash, RED, "To the Recycle Bin"),
+            Self::Link => (Icon::Link, TEAL, "Copy a link"),
         }
     }
 }
@@ -37,11 +39,15 @@ pub struct Card {
     pub taken: Taken,
     what: What,
     /// What has already been done with it.
-    done: Vec<&'static str>,
+    pub(super) done: Vec<&'static str>,
+    /// Its link is being made, and until then it stays.
+    pub(super) linking: bool,
+    /// How much of it has been sent, in percent.
+    pub(super) sent: Arc<AtomicU32>,
     /// Nothing was done by itself, so it waits for an answer.
     asks: bool,
     /// When it goes, in the time of its frames.
-    until: Option<f64>,
+    pub(super) until: Option<f64>,
     frames: u32,
 }
 
@@ -61,11 +67,11 @@ impl Card {
         if taken.saved.is_some() {
             done.push("Saved");
         }
-        Self { what: What::Shot(bake::texture(ctx, "card", &small)), taken, done, asks, until: None, frames: 0 }
+        Self { what: What::Shot(bake::texture(ctx, "card", &small)), taken, done, linking: false, sent: Arc::default(), asks, until: None, frames: 0 }
     }
 
     fn plain(what: What) -> Self {
-        Self { taken: Taken::default(), what, done: Vec::new(), asks: false, until: None, frames: 0 }
+        Self { taken: Taken::default(), what, done: Vec::new(), linking: false, sent: Arc::default(), asks: false, until: None, frames: 0 }
     }
 
     pub fn words(words: String) -> Self {
@@ -125,7 +131,7 @@ impl App {
         let time = ctx.input(|i| i.time);
         // It waits as long as it's pointed at, or something is being said on it.
         let stays = f64::from(self.prefs.card_stays);
-        if over || self.toast.is_some() || card.until.is_none() {
+        if over || card.linking || self.toast.is_some() || card.until.is_none() {
             card.until = Some(time + if over { stays.min(1.5) } else { stays });
         }
         let left = if card.asks || stays == 0.0 { f64::INFINITY } else { card.until.unwrap_or(time) - time };
@@ -245,12 +251,17 @@ impl App {
             play_sign(painter, frame.center(), 22.0, near(ctx, &answer));
             time_chip(painter, frame.right_bottom() - vec2(8.0, 8.0), &format!("{}  ·  {}", snap::shots::time(long.into()), snap::shots::weight(bytes)));
         }
-        if !card.done.is_empty() {
-            let words = card.done.join(", ");
+        if card.linking || !card.done.is_empty() {
+            let part = card.sent.load(Relaxed);
+            let words = if card.linking && (1..100).contains(&part) { format!("Sending {part}%") } else if card.linking { "Making a link".into() } else { card.done.join(", ") };
             let galley = painter.layout_no_wrap(words, bold(12.0), Color32::WHITE);
             let chip = Rect::from_min_size(frame.left_bottom() + vec2(8.0, -32.0), galley.size() + vec2(33.0, 9.0));
             painter.rect_filled(chip, round(12.0), Color32::from_black_alpha(178));
-            draw(painter, chip.left_center() + vec2(14.0, 0.0), Icon::Tick, 12.0, 2.4, GREEN);
+            if card.linking {
+                draw(painter, chip.left_center() + vec2(14.0, 0.0), Icon::Link, 12.0, 1.8, Color32::WHITE);
+            } else {
+                draw(painter, chip.left_center() + vec2(14.0, 0.0), Icon::Tick, 12.0, 2.4, GREEN);
+            }
             painter.galley(pos2(chip.left() + 23.0, chip.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
         }
         let mut wish = None;
@@ -265,7 +276,10 @@ impl App {
                 }
             }
         } else {
-            let all: &[Wish] = if card.taken.reel.is_some() { &[Wish::Play, Wish::Copy, Wish::Save, Wish::Bin] } else { &[Wish::Draw, Wish::Copy, Wish::Words, Wish::Pin, Wish::Save] };
+            let mut all = if card.taken.reel.is_some() { vec![Wish::Play, Wish::Copy, Wish::Save, Wish::Bin] } else { vec![Wish::Draw, Wish::Copy, Wish::Words, Wish::Pin, Wish::Save] };
+            if self.linked() {
+                all.insert(2, Wish::Link);
+            }
             let wide = frame.width() / all.len() as f32;
             for (at, which) in all.iter().copied().enumerate() {
                 let (mut icon, _, mut words) = which.look();

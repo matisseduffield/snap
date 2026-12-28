@@ -1179,7 +1179,7 @@ impl App {
             Open::Fill => (Cell::Fill, vec2(6.0 * 34.0, 2.0 * 34.0 + LINE)),
             Open::Size => (Cell::Size, vec2(Style::sizes(cover.subject()).len() as f32 * 40.0, 36.0)),
             Open::Corners => (Cell::Corners, vec2(Style::CORNERS.len() as f32 * 40.0, 36.0)),
-            Open::After => (Cell::After, vec2(240.0, Task::ALL.len() as f32 * LINE)),
+            Open::After => (Cell::After, vec2(240.0, self.tasks().count() as f32 * LINE)),
             Open::Screens => (Cell::Screens, vec2(220.0, self.places(cover).len() as f32 * LINE)),
             Open::Options => (Cell::Options, vec2(240.0, (OPTIONS.len() + 1) as f32 * LINE)),
         };
@@ -1488,7 +1488,7 @@ impl App {
                 }
             }
             Open::After => {
-                for (at, task) in Task::ALL.into_iter().enumerate() {
+                for (at, task) in self.tasks().enumerate() {
                     let answer = row(line(at), task_look(task).0, task.name());
                     tick(&ctx, painter, line(at).right_center() - vec2(18.0, 0.0), 17.0, answer.id, self.prefs.does(task));
                     if answer.clicked() {
@@ -1553,6 +1553,7 @@ pub(super) fn task_look(task: Task) -> (Icon, Color32) {
         Task::Path => (Icon::File, GREY),
         Task::Show => (Icon::Open, TEAL),
         Task::Card => (Icon::Card, BLUE),
+        Task::Link => (Icon::Link, TEAL),
     }
 }
 

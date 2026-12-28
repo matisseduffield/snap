@@ -10,7 +10,14 @@ const BAR: Color32 = Color32::from_rgb(0x1B, 0x1D, 0x1F);
 const GAP: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Section { Shots, After, Capture, Record, Files, Keys, General, About }
+pub enum Section { Shots, After, Capture, Record, Link, Files, Keys, General, About }
+
+impl Section {
+    /// Whether it has options that are only there when asked for.
+    pub(super) fn has_more(self) -> bool {
+        !matches!(self, Self::Keys | Self::Link)
+    }
+}
 
 pub struct Panel {
     pub section: Section,
@@ -21,6 +28,10 @@ pub struct Panel {
     pub(super) tall: f32,
     /// What's looked for, among the shots or the settings.
     pub(super) search: String,
+    /// A field on the page has the keyboard.
+    pub(super) typing: bool,
+    /// The places for links, while that page is open.
+    pub(super) desk: Option<Box<link::Desk>>,
 }
 
 /// How long the last thing on a page takes to be in its place.
@@ -36,7 +47,7 @@ pub(super) fn rolled() -> Id {
 
 impl Panel {
     pub fn at(section: Section) -> Self {
-        Self { section, sure: false, scroll: 0.0, tall: f32::MAX, search: String::new() }
+        Self { section, sure: false, scroll: 0.0, tall: f32::MAX, search: String::new(), typing: false, desk: None }
     }
 }
 
@@ -113,6 +124,11 @@ impl App {
         self.sidebar(ui, all.with_max_x(SIDE));
         let Some(section) = self.panel.as_ref().map(|panel| panel.section) else { return };
         self.entering = motion::run(&ctx, turned(), ENTER);
+        let typing = self.panel.as_ref().is_some_and(|panel| panel.typing);
+        if section != Section::Link && let Some(panel) = &mut self.panel {
+            // The keys aren't held longer than somebody looks at them.
+            (panel.desk, panel.typing) = (None, false);
+        }
         let room = Rect::from_min_max(pos2(SIDE, 0.0), all.max);
         let mut page = part(ui, room);
         page.multiply_opacity(enter(self.entering, 0));
@@ -123,8 +139,8 @@ impl App {
             _ => self.settings_page(&page, inner, section),
         }
         let close = pos2(all.right() - 28.0, 33.0);
-        // While a key is being chosen, Escape is about that.
-        let escape = self.asking.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) && !self.step_back();
+        // While a key is being chosen or something typed, Escape is about that.
+        let escape = self.asking.is_none() && !typing && ctx.input(|i| i.key_pressed(Key::Escape)) && !self.step_back();
         if icon_button(ui, close, 30.0, Icon::Cross, "Close").clicked() || escape {
             self.close();
         }
@@ -152,9 +168,10 @@ impl App {
             (Section::Capture, 113.0, Icon::Area, BLUE, "Taking a shot", String::new()),
             (Section::Record, 149.0, Icon::Cam, RED, "Recording", String::new()),
             (Section::After, 185.0, Icon::Zap, ORANGE, "After a shot", String::new()),
-            (Section::Files, 221.0, Icon::Folder, LEAF, "Files", String::new()),
-            (Section::Keys, 257.0, Icon::Keys, PINK, "Keys", String::new()),
-            (Section::General, 293.0, Icon::Sliders, GREY, "General", String::new()),
+            (Section::Link, 221.0, Icon::Link, TEAL, "Link to share", String::new()),
+            (Section::Files, 257.0, Icon::Folder, LEAF, "Files", String::new()),
+            (Section::Keys, 293.0, Icon::Keys, PINK, "Keys", String::new()),
+            (Section::General, 329.0, Icon::Sliders, GREY, "General", String::new()),
             (Section::About, 500.0, Icon::Info, GREY, "About", String::new()),
         ];
         painter.hline(20.0..=SIDE - 21.0, 104.5, Stroke::new(1.0, white(16)));
@@ -167,6 +184,9 @@ impl App {
             badge(painter, rect.left_center() + vec2(20.0, 0.0), icon, colour, 22.0);
             write(painter, rect.left_center() + vec2(41.0, 0.0), words, medium(14.0), 100.0, TEXT);
             write_to(painter, rect.right_center() - vec2(10.0, 0.0), &end, medium(12.5), 60.0, QUIET);
+            if section == Section::About {
+                notice::spot(painter, rect.right_center() - vec2(17.0, 0.0), motion::turn(&ctx, answer.id.with("spot"), self.updates.dot(), motion::QUICK));
+            }
             if answer.clicked() && now != Some(section) {
                 self.panel = Some(Panel::at(section));
                 if self.asking.take().is_some() {
@@ -234,7 +254,7 @@ impl App {
             }
             let line = pos2(rect.left() + 3.0, rect.bottom() + 16.0);
             let words = if shot.app.is_empty() { shot.name() } else { shot.app.clone() };
-            write(inside.painter(), line, &words, bold(13.0), wide - 100.0, TEXT);
+            write(inside.painter(), line, &words, bold(13.0), wide - if shot.can_undo(now) { 125.0 } else { 100.0 }, TEXT);
             let end = pos2(rect.right(), line.y);
             let place = |back: f32, icon: Icon, says: &str| {
                 let spot = Rect::from_center_size(end - vec2(back, 0.0), Vec2::splat(24.0));
@@ -250,7 +270,14 @@ impl App {
             if place(36.0, Icon::Folder, "Show in folder") {
                 self.machine.show(&shot.file);
             }
-            write_to(inside.painter(), end - vec2(54.0, 0.0), &snap::shots::ago(shot.at, now), medium(12.5), 60.0, QUIET);
+            let mut back = 54.0;
+            if shot.can_undo(now) {
+                if place(61.0, Icon::Unlink, "Take it offline") {
+                    self.take_offline(&shot.file);
+                }
+                back += 25.0;
+            }
+            write_to(inside.painter(), end - vec2(back, 0.0), &snap::shots::ago(shot.at, now), medium(12.5), 60.0, QUIET);
         }
         scroll_bar(ui.painter(), list.translate(vec2(12.0, 0.0)), all, at);
         if let Some((wish, shot)) = wanted {
@@ -282,23 +309,30 @@ impl App {
         let middle = pos2(room.center().x, 172.0);
         mark(painter, middle, 88.0);
         write_mid(painter, middle + vec2(0.0, 72.0), NAME, bold(22.0), 200.0, TEXT);
-        write_mid(painter, middle + vec2(0.0, 96.0), concat!("Version ", env!("CARGO_PKG_VERSION")), medium(13.0), 200.0, QUIET);
+        write_mid(painter, middle + vec2(0.0, 96.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
         let now = self.now();
         let week = self.shots.all.iter().filter(|shot| now.saturating_sub(shot.at) < 7 * 86_400).count();
         let tiles = [
             (Icon::Photos, VIOLET, self.shots.all.len().to_string(), "Shots"),
             (Icon::Calendar, ORANGE, week.to_string(), "This week"),
-            (Icon::Lock, LEAF, "Offline".to_owned(), "Never uploads"),
+            if self.linked() { (Icon::Link, TEAL, "Offline".to_owned(), "But for your links") } else { (Icon::Lock, LEAF, "Offline".to_owned(), "Never uploads") },
         ];
         let top = middle.y + 130.0;
         const WIDE: f32 = 132.0;
         let left = room.center().x - (3.0 * WIDE + 20.0) / 2.0;
-        for (at, (icon, colour, number, words)) in tiles.into_iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(left + at as f32 * (WIDE + 10.0), top), vec2(WIDE, 104.0));
-            card(painter, rect);
-            badge(painter, rect.min + vec2(27.0, 27.0), icon, colour, 26.0);
-            write(painter, rect.min + vec2(14.0, 62.0), &number, bold(17.0), WIDE - 28.0, TEXT);
-            write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), WIDE - 28.0, QUIET);
+        if notice::has_card(&self.updates) {
+            notice::card(ui, Rect::from_min_size(pos2(left, top), vec2(3.0 * WIDE + 20.0, 104.0)), &self.updates, NAME);
+        } else {
+            for (at, (icon, colour, number, words)) in tiles.into_iter().enumerate() {
+                let rect = Rect::from_min_size(pos2(left + at as f32 * (WIDE + 10.0), top), vec2(WIDE, 104.0));
+                card(painter, rect);
+                badge(painter, rect.min + vec2(27.0, 27.0), icon, colour, 26.0);
+                write(painter, rect.min + vec2(14.0, 62.0), &number, bold(17.0), WIDE - 28.0, TEXT);
+                write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), WIDE - 28.0, QUIET);
+            }
+        }
+        if notice::switch(ui, Rect::from_min_size(pos2(left, top + 116.0), vec2(3.0 * WIDE + 20.0, notice::SWITCH)), &self.updates) {
+            self.sound(Sound::Tick);
         }
     }
 }

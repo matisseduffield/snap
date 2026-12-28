@@ -5,6 +5,7 @@ use crate::{
     keys::{Combo, Job, PAGE_UP, PRINT},
     marks::{Box2, Style, Tool},
     names::{Naming, Sub},
+    share::Place,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -12,10 +13,10 @@ use std::{collections::HashMap, path::{Path, PathBuf}};
 
 /// What happens with a shot once it's taken. Any of them can be on together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Task { Draw, Copy, Save, SaveAs, Pin, Words, Path, Show, Card }
+pub enum Task { Draw, Copy, Save, SaveAs, Pin, Words, Path, Show, Card, Link }
 
 impl Task {
-    pub const ALL: [Self; 9] = [Self::Draw, Self::Copy, Self::Save, Self::SaveAs, Self::Pin, Self::Words, Self::Path, Self::Show, Self::Card];
+    pub const ALL: [Self; 10] = [Self::Draw, Self::Copy, Self::Save, Self::SaveAs, Self::Pin, Self::Words, Self::Path, Self::Show, Self::Card, Self::Link];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -28,6 +29,7 @@ impl Task {
             Self::Path => "Copy where it’s saved",
             Self::Show => "Show it in its folder",
             Self::Card => "Show a small card",
+            Self::Link => "Make a link for it",
         }
     }
 }
@@ -155,6 +157,14 @@ pub struct Prefs {
     /// The highest they get, in dots.
     pub scroll_most: u32,
 
+    // Links
+    /// Who keeps the pictures. None until somebody chose, and until then nothing is ever sent.
+    pub link_to: Option<Place>,
+    /// How many days they last. Nought is for good.
+    pub link_days: u32,
+    /// One that's made by itself takes the place of the picture on the clipboard.
+    pub link_first: bool,
+
     // Text and colours
     pub join: bool,
     pub find_words: bool,
@@ -195,6 +205,7 @@ impl Default for Prefs {
             pin_edge: true, pin_shadow: true, pin_solid: 100, pin_step: 10,
             film_rate: 30, film_quality: 70, film_scale: 100, film_sound: true, film_mic: false, film_pointer: true, film_clicks: false, film_wait: 0, film_most: 0,
             gif_rate: 15, gif_quality: 80, gif_scale: 100, scroll_top: false, scroll_most: 20_000,
+            link_to: None, link_days: 30, link_first: false,
             join: false, find_words: true, code: Code::Hex,
             // The one with the picture on it, and Page Up with others.
             keys: vec![

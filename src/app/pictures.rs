@@ -2,6 +2,7 @@
 //!
 //! `SNAP_PICTURES=<folder> SNAP_DESK=<png> cargo test pictures -- --ignored` puts one of each scene in that folder.
 
+use snap::share::{Place, custom::Custom, storage::Storage};
 use super::tests::Screen;
 use super::*;
 use machine::{MadeUp, Pane};
@@ -56,6 +57,31 @@ fn filled(screen: &mut Screen) {
 #[ignore = "only when pictures are wanted"]
 fn pictures() {
     std::thread::scope(|s| {
+        s.spawn(|| {
+            use renew::Stage;
+            let mut screen = Screen::on(desk(), 2.0);
+            filled(&mut screen);
+            screen.open(false);
+            for (name, stage) in [("found", Stage::Found), ("getting", Stage::Getting(62)), ("trouble", Stage::Trouble("No internet".into())), ("done", Stage::Done)] {
+                super::tests::found(&screen, stage);
+                for page in [Page::Main, Page::News] {
+                    screen.app.page = page;
+                    screen.wait(0.5);
+                    save(&format!("update {name} {page:?}"), &screen);
+                }
+            }
+            super::tests::found(&screen, Stage::Quiet);
+            screen.app.page = Page::Main;
+            screen.wait(0.5);
+            save("update later", &screen);
+            screen.open(true);
+            save("update menu", &screen);
+            let mut screen = Screen::on(desk(), 2.0);
+            screen.window(Section::About);
+            super::tests::found(&screen, Stage::Found);
+            screen.wait(0.5);
+            save("update about", &screen);
+        });
         s.spawn(|| {
             let mut screen = shooting(|_| {});
             screen.point(pos2(1000.0, 560.0));
@@ -225,6 +251,35 @@ fn pictures() {
         });
         s.spawn(|| {
             let mut screen = Screen::on(desk(), 2.0);
+            screen.app.prefs.link_to = Some(Place::Catbox);
+            let picture = image::imageops::crop_imm(&screen.pc.grab.picture, 186, 224, 660, 380).to_image();
+            screen.app.carry(Taken { picture: Arc::new(picture), at: (0, 0), app: "Browser".into(), ..Default::default() });
+            screen.until(|app| app.card.is_some());
+            screen.app.toast = None;
+            screen.app.card.as_mut().unwrap().linking = true;
+            screen.wait(0.5);
+            save("k1 card making a link", &screen);
+            screen.app.card.as_ref().unwrap().sent.store(43, std::sync::atomic::Ordering::Relaxed);
+            screen.wait(0.1);
+            save("k1b card sending", &screen);
+            screen.app.card.as_mut().unwrap().linking = false;
+            let taken = screen.app.card.as_ref().unwrap().taken.clone();
+            screen.app.make_link(taken, true);
+            screen.until(|app| app.card.as_ref().is_some_and(|card| card.done.contains(&"Link copied")));
+            save("k2 card with its link", &screen);
+            screen.app.put_card_away();
+            filled(&mut screen);
+            for (at, link) in [(1, "https://i.example/a.png"), (3, "https://i.example/b.png")] {
+                let shot = &mut screen.app.shots.all[at];
+                (shot.link, shot.undo) = (link.into(), "https://example/away".into());
+            }
+            screen.window(Section::Shots);
+            screen.point(pos2(530.0, 130.0));
+            screen.settle();
+            save("k3 in the list", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = Screen::on(desk(), 2.0);
             screen.window(Section::General);
             screen.write("card");
             screen.settle();
@@ -238,7 +293,7 @@ fn pictures() {
             screen.wait(0.5);
             save("h2 other look", &screen);
         });
-        for (at, section) in [Section::Shots, Section::After, Section::Capture, Section::Files, Section::Keys, Section::General, Section::About, Section::Record].into_iter().enumerate() {
+        for (at, section) in [Section::Shots, Section::After, Section::Capture, Section::Files, Section::Keys, Section::General, Section::About, Section::Record, Section::Link].into_iter().enumerate() {
             s.spawn(move || {
                 let mut screen = Screen::on(desk(), 2.0);
                 if section == Section::Shots {
@@ -246,11 +301,46 @@ fn pictures() {
                     save("g0 no shots", &screen);
                 }
                 filled(&mut screen);
+                if section == Section::Link {
+                    let store = Storage { address: "https://made-up.r2.cloudflarestorage.com".into(), bucket: "shots".into(), key: "made0up0key".into(), secret: "made0up0secret".into(), public: "https://pics.example.com".into(), ..Default::default() };
+                    screen.window(section);
+                    screen.point(pos2(700.0, 520.0));
+                    save("k0 nothing yet", &screen);
+                    screen.app.prefs.advanced = true;
+                    for place in Place::ALL {
+                        let desk = screen.app.desk().unwrap();
+                        desk.place = place;
+                        if place == Place::Storage {
+                            desk.now.storage = store.clone();
+                        }
+                        if place == Place::Custom {
+                            screen.app.place_found(Some(Custom::from_file(br#"{"Name": "Mine", "DestinationType": "ImageUploader", "RequestURL": "https://up.example.com/new", "Headers": {"X-Room": "4"}, "Body": "MultipartFormData", "FileFormName": "pic", "URL": "{json:link}"}"#)));
+                            screen.app.toast = None;
+                        }
+                        screen.wait(0.6);
+                        save(&format!("k4 {place:?}"), &screen);
+                    }
+                    screen.app.desk().unwrap().place = Place::Storage;
+                    screen.app.use_place();
+                    screen.app.toast = None;
+                    screen.app.prefs.flip(Task::Link);
+                    screen.wait(0.6);
+                    save("k5 storage in use", &screen);
+                    screen.app.panel.as_mut().unwrap().scroll = 9999.0;
+                    screen.wait(1.0);
+                    save("k6 storage below", &screen);
+                    screen.app.prefs.advanced = false;
+                    let desk = screen.app.desk().unwrap();
+                    (desk.place, desk.now.imgbb) = (Place::ImgBb, "made0up0key0for0a0picture0only00".into());
+                    screen.app.use_place();
+                    screen.wait(0.2);
+                    screen.app.toast = None;
+                }
                 screen.window(section);
                 screen.settle();
                 screen.wait(0.5);
                 save(&format!("g{} {section:?}", at + 1), &screen);
-                if !matches!(section, Section::Shots | Section::About) {
+                if !matches!(section, Section::Shots | Section::About | Section::Link) {
                     screen.app.prefs.advanced = true;
                     screen.wait(1.0);
                     screen.app.panel.as_mut().unwrap().scroll = 9999.0;

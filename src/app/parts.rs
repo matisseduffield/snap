@@ -293,6 +293,34 @@ pub fn tick(ctx: &egui::Context, painter: &Painter, middle: Pos2, size: f32, id:
     draw(painter, middle, Icon::Tick, size * 0.62, 2.3, Color32::WHITE.gamma_multiply(there));
 }
 
+/// A field to type into, with its name above it. A hidden one shows only dots. Whether it has the keyboard.
+pub fn field(ui: &egui::Ui, rect: Rect, id: Id, label: &str, example: &str, value: &mut String, hidden: bool) -> bool {
+    write(ui.painter(), rect.left_top() + vec2(2.0, 6.0), label, medium(12.5), rect.width() - 4.0, QUIET);
+    let sheet = Rect::from_min_max(rect.min + vec2(0.0, 16.0), rect.max);
+    let ctx = ui.ctx().clone();
+    let back = ui.painter().add(egui::Shape::Noop);
+    // Where there's nothing yet, a press can put in what was copied.
+    let paste = if hidden && value.is_empty() { button_width(ui, "Paste", false) } else { 0.0 };
+    let inside = Rect::from_min_max(sheet.min + vec2(12.0, 0.0), sheet.max - vec2(12.0 + paste, 0.0));
+    // Below the text, so a press beside it counts as one on it.
+    let whole = ui.interact(sheet, id.with("around"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
+    let mut place = part(ui, sheet);
+    let hint = egui::RichText::new(example).font(medium(13.5)).color(QUIET.gamma_multiply(0.6));
+    let edit = egui::TextEdit::singleline(value).id(id).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).font(medium(13.5)).text_color(TEXT).hint_text(hint).password(hidden).align(egui::Align2::LEFT_CENTER).desired_width(inside.width());
+    let answer = place.put(inside, edit);
+    if whole.clicked() {
+        answer.request_focus();
+    }
+    if paste > 0.0 && button(ui, Rect::from_min_max(pos2(sheet.right() - paste - 4.0, sheet.top() + 4.0), sheet.max - Vec2::splat(4.0)), id.with("paste"), "Paste", None, Kind::Quiet, true) {
+        answer.request_focus();
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+    }
+    let on = motion::turn(&ctx, id.with("on"), answer.has_focus(), motion::QUICK);
+    let edge = Stroke::new(1.0 + 0.5 * on, white(20).lerp_to_gamma(BLUE, on));
+    ui.painter().set(back, egui::Shape::from(egui::epaint::RectShape::new(sheet, round(9.0), Color32::from_black_alpha(80), edge, StrokeKind::Inside)));
+    answer.has_focus()
+}
+
 /// A few words next to each other, one of which counts. Gives back what was pressed.
 pub fn segments(ui: &egui::Ui, end: Pos2, name: &str, words: &[&str], on: usize) -> Option<usize> {
     let sizes: Vec<f32> = words.iter().map(|w| layout(ui.painter(), w, bold(12.5), 200.0, TEXT).size().x.ceil() + 22.0).collect();

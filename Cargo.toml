@@ -1,9 +1,9 @@
 [workspace]
-members = [".", "popup"]
+members = [".", "popup", "renew"]
 
 [package]
 name = "snap"
-version = "0.3.0"
+version = "0.5.0"
 edition = "2024"
 description = "Takes screenshots, and what happens after"
 license = "MIT"
@@ -11,14 +11,17 @@ repository = "https://github.com/matisseduffield/snap"
 
 [dependencies]
 popup = { path = "popup" }
+renew = { path = "renew" }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+hmac = "0.13"
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
-  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp",
+  "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time",
   "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
@@ -35,6 +38,7 @@ eframe = { version = "0.38", default-features = false, features = ["x11"] }
 
 # Only so that the tests can look at the finished file with someone else's eyes.
 [dev-dependencies]
+renew = { path = "renew", features = ["pretend"] }
 gif = { version = "0.14", default-features = false, features = ["std"] }
 
 [build-dependencies]

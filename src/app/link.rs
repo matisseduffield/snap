@@ -1,0 +1,365 @@
+//! Making a link: sending a shot to the place that keeps it, and what's done with the answer. Nothing goes there unless somebody
+//! chose a place and pressed the button, or turned on that it happens by itself.
+
+use super::*;
+use snap::share::{self, Accounts, Life, Link, Place, Undo, custom::Custom, web::Ask};
+use std::sync::atomic::Ordering::Relaxed;
+
+/// The shot a link is for, and how it was asked for.
+pub(super) struct Sent {
+    pub picture: Arc<RgbaImage>,
+    pub file: Option<PathBuf>,
+    /// Somebody pressed the button, so they're waiting for it.
+    pub by_hand: bool,
+    pub game: bool,
+    /// When the link ends, or nought.
+    pub ends: u64,
+}
+
+/// The places while they're being set up: what's typed only counts once it's kept.
+pub struct Desk {
+    pub place: Place,
+    pub now: Accounts,
+    pub kept: Accounts,
+    pub testing: bool,
+}
+
+/// Which ending of the ones Snap makes a file has.
+fn ending(file: &Path) -> Option<&'static str> {
+    ["png", "jpg", "gif", "mp4"].into_iter().find(|one| file.extension().is_some_and(|now| now.eq_ignore_ascii_case(one)))
+}
+
+/// The file to send, and its ending. A picture that's too big as it is becomes a JPG.
+fn bytes_of(taken: &Taken, prefs: &Prefs, place: Place) -> Result<(Vec<u8>, &'static str), String> {
+    let opens = "That file can’t be opened";
+    let there = taken.saved.as_deref().and_then(|file| Some((file, ending(file)?)));
+    let too_big = |most: usize| Err(format!("Too big for {}: {} MB is the most", place.name(), most >> 20));
+    if let Some((file, ending)) = there
+        && ending != "png"
+        && std::fs::metadata(file).is_ok_and(|about| about.len() > place.most(ending).unwrap_or(usize::MAX) as u64)
+    {
+        // Before a gigabyte is read for nothing.
+        return too_big(place.most(ending)?);
+    }
+    let (mut bytes, mut ending) = match there {
+        Some((_, ending)) if place.most(ending).is_err() => return Err(place.most(ending).unwrap_err()),
+        Some((file, ending)) if let Some(bytes) = snap::disk::read(file) => (bytes, ending),
+        // From the list only the file is known.
+        _ if taken.reel.is_some() || taken.picture.is_empty() => return Err(opens.into()),
+        _ => (encode(&taken.picture, prefs.format, prefs.quality)?, if prefs.format == Format::Png { "png" } else { "jpg" }),
+    };
+    if ending == "png" && bytes.len() > place.most(ending)? {
+        let picture = image::load_from_memory(&bytes).map_err(|_| opens)?.to_rgba8();
+        (bytes, ending) = (encode(&picture, Format::Jpg, prefs.quality)?, "jpg");
+    }
+    let most = place.most(ending)?;
+    if bytes.len() > most { too_big(most) } else { Ok((bytes, ending)) }
+}
+
+fn accounts(machine: &dyn Machine, file: &Path) -> Result<Accounts, String> {
+    let Some(locked) = snap::disk::read(file) else { return Ok(Accounts::default()) };
+    serde_json::from_slice(&machine.unlock(&locked)?).map_err(|_| "Your keys can’t be read any more. Paste them again".into())
+}
+
+/// Sends a small made-up picture, looks if its link works, and takes it away again if that's possible.
+fn try_out(machine: &dyn Machine, all: &Accounts, place: Place, now: u64) -> Result<String, String> {
+    let picture = RgbaImage::from_fn(320, 200, |x, y| {
+        let sun = (f64::from(x) - 214.0).hypot(f64::from(y) - 70.0) < 26.0;
+        image::Rgba(if sun { [0xFF, 0xC7, 0x5C, 255] } else if y > 130 { [0x34, 0xA8, 0x73, 255] } else { [0x3F, 0x82 + (y / 3) as u8, 0xEE, 255] })
+    });
+    let bytes = encode(&picture, Format::Png, 100)?;
+    let (ask, name) = all.send(place, bytes.clone(), "png", Life::Moment, now)?;
+    let link = all.answer(place, &ask.url, &name, &machine.send(&ask, &|_| {})?)?;
+    // With an address of one's own it's easy to get everything right but where the links go.
+    let looks = matches!(place, Place::Storage | Place::Custom) && share::web::address(&link.url).is_ok();
+    let seen = looks.then(|| machine.send(&Ask { method: "GET".into(), url: link.url.clone(), ..Default::default() }, &|_| {}));
+    let gone = match all.undo(&link, now) {
+        Ok(Undo::Ask(ask)) => machine.send(&ask, &|_| {}).is_ok_and(|answer| share::is_gone(&answer)),
+        _ => false,
+    };
+    if seen.is_some_and(|seen| !seen.is_ok_and(|seen| seen.went() && (place != Place::Storage || seen.body == bytes))) {
+        return Err(if place == Place::Storage { "It arrived, but its link doesn’t open. Check the address for the links" } else { "It was sent, but its link doesn’t open" }.into());
+    }
+    Ok(match place {
+        _ if gone => "It works",
+        Place::ImgBb => "It works. The test picture goes in a minute",
+        Place::Catbox if link.undo.is_empty() => "It works. The test picture goes in an hour",
+        _ => "It works. The test picture stays there",
+    }.into())
+}
+
+impl App {
+    fn keys_file(&self) -> PathBuf {
+        self.folder.join("places.key")
+    }
+
+    /// Whether links can be made at all.
+    pub(super) fn linked(&self) -> bool {
+        self.prefs.link_to.is_some()
+    }
+
+    // ------------------------------------------------------------ setting it up
+
+    /// What's known about the places is only read while their page is open.
+    pub(super) fn lay_desk(&mut self) {
+        if self.panel.as_ref().is_none_or(|panel| panel.desk.is_some()) {
+            return;
+        }
+        let kept = accounts(&*self.machine, &self.keys_file()).unwrap_or_else(|why| {
+            self.say_bad(why);
+            Accounts::default()
+        });
+        let place = self.prefs.link_to.unwrap_or_default();
+        if let Some(panel) = &mut self.panel {
+            panel.desk = Some(Box::new(Desk { place, now: kept.clone(), kept, testing: false }));
+        }
+    }
+
+    pub(super) fn desk(&mut self) -> Option<&mut Desk> {
+        self.panel.as_mut()?.desk.as_deref_mut()
+    }
+
+    /// The keys are only ever on the disk locked by Windows, for this account alone.
+    fn keep_accounts(&mut self, all: Accounts) -> Result<(), String> {
+        let bytes = serde_json::to_vec(&all).map_err(|e| e.to_string())?;
+        snap::disk::write(&self.keys_file(), &self.machine.lock(&bytes)?)?;
+        if let Some(desk) = self.desk() {
+            desk.kept = all;
+        }
+        Ok(())
+    }
+
+    /// From now on links are made there.
+    pub(super) fn use_place(&mut self) {
+        let Some(desk) = self.desk() else { return };
+        let (place, all) = (desk.place, desk.now.clone());
+        if let Some(why) = all.lacks(place) {
+            return self.say_bad(why);
+        }
+        if let Err(why) = self.keep_accounts(all) {
+            return self.say_bad(why);
+        }
+        self.prefs.link_to = Some(place);
+        self.prefs.link_days = place.nearest(self.prefs.link_days);
+        self.sound(Sound::Done);
+        self.say(format!("Links are made with {}", if place == Place::Storage { "your storage" } else if place == Place::Custom { "your address" } else { place.name() }));
+    }
+
+    pub(super) fn stop_links(&mut self) {
+        self.prefs.link_to = None;
+        self.prefs.tasks.retain(|task| *task != Task::Link);
+        self.say("No more links");
+    }
+
+    /// Everything that was typed in for the place that's looked at.
+    pub(super) fn forget_place(&mut self) {
+        let Some(desk) = self.desk() else { return };
+        desk.now.forget(desk.place);
+        let mut all = desk.kept.clone();
+        all.forget(desk.place);
+        match self.keep_accounts(all) {
+            Ok(()) => self.say("Forgotten"),
+            Err(why) => self.say_bad(why),
+        }
+    }
+
+    pub(super) fn test_place(&mut self) {
+        let Some(desk) = self.desk() else { return };
+        let (place, all) = (desk.place, desk.now.clone());
+        if let Some(why) = all.lacks(place) {
+            return self.say_bad(why);
+        }
+        desk.testing = true;
+        let now = self.now();
+        self.aside(move |machine| {
+            let tried = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_out(machine, &all, place, now)));
+            News::Tested(tried.unwrap_or_else(|_| Err("Something went wrong".into())))
+        });
+    }
+
+    pub(super) fn was_tested(&mut self, how: Result<String, String>) {
+        // Nobody's waiting for it any more if the page is closed.
+        let Some(desk) = self.desk() else { return };
+        desk.testing = false;
+        match how {
+            Ok(words) => {
+                self.sound(Sound::Done);
+                self.say(words);
+            }
+            Err(why) => self.say_bad(why),
+        }
+    }
+
+    /// Asks for an upload file as ShareX users share them, or takes the one that was dropped on the page.
+    pub(super) fn open_place(&mut self, dropped: Option<PathBuf>) {
+        self.aside(move |machine| {
+            let Some(file) = dropped.or_else(|| machine.pick_file("ShareX upload file", "sxcu")) else { return News::Place(None) };
+            let small = std::fs::metadata(&file).is_ok_and(|about| about.len() < 1 << 20);
+            let bytes = if small { snap::disk::read(&file) } else { None };
+            News::Place(Some(bytes.ok_or("That isn’t an upload file".to_owned()).and_then(|bytes| Custom::from_file(&bytes))))
+        });
+    }
+
+    /// It's only filled in. Nothing's kept or sent before somebody has seen where it goes.
+    pub(super) fn place_found(&mut self, found: Option<Result<Custom, String>>) {
+        match (found, self.desk()) {
+            (Some(Ok(custom)), Some(desk)) => {
+                let host = custom.host().unwrap_or_default();
+                (desk.place, desk.now.custom) = (Place::Custom, custom);
+                self.say(format!("It sends pictures to {host}"));
+            }
+            (Some(Err(why)), Some(_)) => self.say_bad(why),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ making one
+
+    pub(super) fn make_link(&mut self, taken: Taken, by_hand: bool) {
+        let Some(place) = self.prefs.link_to else { return };
+        let now = self.now();
+        if let Some(link) = self.shot_of(taken.saved.as_deref()).and_then(|shot| shot.good_link(now)).map(str::to_owned) {
+            // It's there already.
+            return self.copy_link(link);
+        }
+        if let Some(file) = &taken.saved {
+            if self.sending.contains(file) {
+                return;
+            }
+            self.sending.push(file.clone());
+        }
+        let mut part = Arc::default();
+        if let Some(card) = self.card_of(&taken.picture) {
+            if card.linking {
+                return;
+            }
+            card.linking = true;
+            card.sent.store(0, Relaxed);
+            part = card.sent.clone();
+        } else if self.open && by_hand {
+            self.say("Making a link");
+        }
+        let (prefs, file, ctx) = (self.prefs.clone(), self.keys_file(), self.ctx.clone());
+        let days = if place.days().is_empty() { 0 } else { place.nearest(prefs.link_days) };
+        let ends = if days > 0 { now + u64::from(days) * 86_400 } else { 0 };
+        let sent = Sent { picture: taken.picture.clone(), file: taken.saved.clone(), by_hand, game: taken.game, ends };
+        // Quitting waits a little for it, or nobody would know how to take it away again.
+        self.aside_with(self.saving.clone(), move |machine| {
+            let made = || {
+                let (bytes, ending) = bytes_of(&taken, &prefs, place)?;
+                let all = accounts(machine, &file)?;
+                let (ask, name) = all.send(place, bytes, ending, Life::Days(days), now)?;
+                let answer = machine.send(&ask, &|percent| {
+                    if part.swap(percent, Relaxed) != percent {
+                        ctx.request_repaint();
+                    }
+                })?;
+                all.answer(place, &ask.url, &name, &answer)
+            };
+            // Whatever breaks here, somebody's waiting for an answer.
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(made)).unwrap_or_else(|_| Err("Something went wrong".into()));
+            News::Linked(sent, made)
+        });
+    }
+
+    fn copy_link(&mut self, link: String) {
+        let quiet = !self.prefs.to_clips;
+        self.aside(move |machine| News::Said(machine.copy_words(&link, quiet).map(|()| "Link copied")));
+    }
+
+    pub(super) fn was_linked(&mut self, sent: Sent, made: Result<Link, String>) {
+        self.sending.retain(|file| Some(file) != sent.file.as_ref());
+        let copies = sent.by_hand || self.prefs.link_first;
+        if let Some(card) = self.card_of(&sent.picture) {
+            card.linking = false;
+            card.until = None;
+        }
+        let made = made.and_then(|link| {
+            // Written down first: without it nobody could take the picture away again.
+            let kept = match self.shots.all.iter_mut().find(|shot| Some(&shot.file) == sent.file.as_ref()) {
+                Some(shot) => {
+                    (shot.link, shot.undo, shot.ends) = (link.url.clone(), link.undo, sent.ends);
+                    self.shots.keep()
+                }
+                None => Ok(()),
+            };
+            if copies {
+                self.machine.copy_words(&link.url, !self.prefs.to_clips)?;
+            }
+            kept
+        });
+        match made {
+            Ok(()) => {
+                let says = if copies { "Link copied" } else { "Link ready" };
+                self.sound(Sound::Copy);
+                if let Some(card) = self.card_of(&sent.picture) {
+                    card.done.retain(|done| !copies || *done != "Copied");
+                    card.done.push(says);
+                } else if self.open {
+                    self.say(says);
+                }
+            }
+            Err(why) if self.card.is_some() || self.open => self.say_bad(why),
+            // Not over a game, unless it was asked for.
+            Err(_) if sent.game && !sent.by_hand => {}
+            Err(why) => self.tell_wrong(why),
+        }
+    }
+
+    // ------------------------------------------------------------ taking it back
+
+    /// Snap does it itself where the place lets it, or else opens the page for it.
+    pub(super) fn take_offline(&mut self, file: &Path) {
+        let Some(undo) = self.shot_of(Some(file)).map(|shot| Link { url: shot.link.clone(), undo: shot.undo.clone() }) else { return };
+        let ask = match accounts(&*self.machine, &self.keys_file()).and_then(|all| all.undo(&undo, self.now())) {
+            Ok(Undo::Ask(ask)) => ask,
+            Ok(Undo::Page(url)) => {
+                self.machine.browse(&url);
+                // It may be gone in a moment, so its link isn't given to anyone any more.
+                if let Some(shot) = self.shots.all.iter_mut().find(|shot| shot.file == file) {
+                    shot.link.clear();
+                }
+                let _ = self.shots.keep();
+                return self.say("Delete it on the page that opened");
+            }
+            Err(why) => return self.say_bad(why),
+        };
+        let file = file.to_owned();
+        self.aside(move |machine| {
+            let gone = machine.send(&ask, &|_| {}).and_then(|answer| if share::is_gone(&answer) { Ok(()) } else { Err(format!("It’s still online: that place said no ({})", answer.status)) });
+            News::Undone(file, gone)
+        });
+    }
+
+    pub(super) fn was_undone(&mut self, file: &Path, how: Result<(), String>) {
+        if let Err(why) = how {
+            return self.say_bad(why);
+        }
+        if let Some(shot) = self.shots.all.iter_mut().find(|shot| shot.file == file) {
+            (shot.link, shot.undo, shot.ends) = Default::default();
+        }
+        let _ = self.shots.keep();
+        self.sound(Sound::Gone);
+        self.say("It’s offline");
+    }
+
+    fn shot_of(&self, file: Option<&Path>) -> Option<&Shot> {
+        file.and_then(|file| self.shots.all.iter().find(|shot| shot.file == file))
+    }
+
+    /// The card, if it's still that shot's.
+    fn card_of(&mut self, picture: &Arc<RgbaImage>) -> Option<&mut Card> {
+        self.card.as_mut().filter(|card| Arc::ptr_eq(&card.taken.picture, picture))
+    }
+
+    /// What can happen after a shot. Links are only there once they can be made.
+    pub(super) fn tasks(&self) -> impl Iterator<Item = Task> + use<> {
+        let linked = self.linked();
+        Task::ALL.into_iter().filter(move |task| linked || *task != Task::Link)
+    }
+
+    /// Whether the place takes this kind of file. If not, that's only said to somebody who asks for it.
+    pub(super) fn takes(&self, file: Option<&Path>) -> bool {
+        self.prefs.link_to.is_some_and(|place| file.and_then(ending).is_none_or(|ending| place.most(ending).is_ok()))
+    }
+}

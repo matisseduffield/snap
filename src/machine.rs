@@ -5,6 +5,7 @@ use crate::{
     keys::{Combo, Heard, Job},
     marks::Box2,
     names::When,
+    share::web::{Answer, Ask},
 };
 use image::RgbaImage;
 use std::{
@@ -116,11 +117,22 @@ pub trait Machine: Send + Sync {
     /// `at` is where its corner was on the desktop.
     fn pin(&self, picture: RgbaImage, at: (i32, i32), look: PinLook);
     fn unpin_all(&self);
+    /// Whether any pin is on the screen.
+    fn has_pins(&self) -> bool;
     /// Its folder, with the file picked out.
     fn show(&self, file: &Path);
     fn open(&self, file: &Path);
+    /// A page in the browser.
+    fn browse(&self, url: &str);
+    /// Sends something to a web address and waits for the answer. Nothing else here goes online. `sent` hears how many percent are gone.
+    fn send(&self, ask: &Ask, sent: &dyn Fn(u32)) -> Result<Answer, String>;
+    /// So that nobody but this Windows account can read it.
+    fn lock(&self, bytes: &[u8]) -> Result<Vec<u8>, String>;
+    fn unlock(&self, bytes: &[u8]) -> Result<Vec<u8>, String>;
     fn ask_file(&self, usual: &Path) -> Option<PathBuf>;
     fn ask_folder(&self, now: &Path) -> Option<PathBuf>;
+    /// One that's there already, with this ending.
+    fn pick_file(&self, says: &str, ending: &str) -> Option<PathBuf>;
     /// To the Recycle Bin.
     fn bin(&self, file: &Path) -> Result<(), String>;
     fn pictures(&self) -> PathBuf;
@@ -159,7 +171,7 @@ pub fn known_as() -> &'static str {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Did { Copied(u32, u32), Words(String), Hushed, Pinned(u32, u32, (i32, i32)), Unpinned, Showed(PathBuf), Opened(PathBuf), Binned(PathBuf), Heard(usize), Moved(i32, i32), Filmed(Wanted), Paused(bool), Listened(bool, bool), Wheeled(i32), CopiedFile(PathBuf), Edged(Option<Box2>) }
+pub enum Did { Copied(u32, u32), Words(String), Hushed, Pinned(u32, u32, (i32, i32)), Unpinned, Showed(PathBuf), Opened(PathBuf), Binned(PathBuf), Heard(usize), Moved(i32, i32), Filmed(Wanted), Paused(bool), Listened(bool, bool), Wheeled(i32), CopiedFile(PathBuf), Edged(Option<Box2>), Browsed(String), Sent(Ask) }
 
 /// A PC that isn't there. What's done to it is only written down.
 pub struct MadeUp {
@@ -171,6 +183,24 @@ pub struct MadeUp {
     /// A long page, for scrolling: the area shows this much of it, from here down.
     pub page: Option<(RgbaImage, Mutex<i32>)>,
     pub ways: Ways,
+    /// What the web answers.
+    pub web: Mutex<Web>,
+    /// The file that somebody picks.
+    pub picked: Mutex<Option<PathBuf>>,
+}
+
+/// Answers what's sent.
+pub type Web = Box<dyn Fn(&Ask) -> Result<Answer, String> + Send>;
+
+/// Every place takes it and says so in its own way. Files are given back by the made-up storage.
+fn kind_web(ask: &Ask) -> Result<Answer, String> {
+    let says = |body: &str| Answer { status: 200, body: body.into(), ..Default::default() };
+    Ok(match crate::share::web::address(&ask.url)?.host.as_str() {
+        "api.imgbb.com" => says(r#"{"data": {"url": "https://i.example/lighthouse.png", "delete_url": "https://example/lighthouse/away"}}"#),
+        "api.imgur.com" => says(r#"{"data": {"link": "https://i.example/lighthouse.png", "deletehash": "a7"}}"#),
+        "catbox.moe" | "litterbox.catbox.moe" => says("https://files.catbox.moe/lighthouse.png"),
+        _ => says("https://files.example/lighthouse.png"),
+    })
 }
 
 /// Painted over what's seen of a page: from here down, and this many looks so far.
@@ -215,7 +245,7 @@ impl Default for MadeUp {
         };
         static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let many = MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { grab, did: Arc::default(), folder: std::env::temp_dir().join(format!("snap-made-up-{}-{many}", std::process::id())), taken: Vec::new(), next: Mutex::default(), page: None, ways: Ways::default() }
+        Self { grab, did: Arc::default(), folder: std::env::temp_dir().join(format!("snap-made-up-{}-{many}", std::process::id())), taken: Vec::new(), next: Mutex::default(), page: None, ways: Ways::default(), web: Mutex::new(Box::new(kind_web)), picked: Mutex::default() }
     }
 }
 
@@ -265,11 +295,31 @@ impl Machine for MadeUp {
     fn unpin_all(&self) {
         self.did(Did::Unpinned);
     }
+    fn has_pins(&self) -> bool {
+        self.did.lock().unwrap().iter().rev().find(|did| matches!(did, Did::Pinned(..) | Did::Unpinned)).is_some_and(|did| *did != Did::Unpinned)
+    }
     fn show(&self, file: &Path) {
         self.did(Did::Showed(file.into()));
     }
     fn open(&self, file: &Path) {
         self.did(Did::Opened(file.into()));
+    }
+    fn browse(&self, url: &str) {
+        self.did(Did::Browsed(url.into()));
+    }
+    fn send(&self, ask: &Ask, sent: &dyn Fn(u32)) -> Result<Answer, String> {
+        self.did(Did::Sent(ask.clone()));
+        sent(100);
+        self.web.lock().unwrap()(ask)
+    }
+    fn pick_file(&self, _: &str, _: &str) -> Option<PathBuf> {
+        self.picked.lock().unwrap().clone()
+    }
+    fn lock(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(bytes.iter().map(|byte| !byte).collect())
+    }
+    fn unlock(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        self.lock(bytes)
     }
     fn ask_file(&self, usual: &Path) -> Option<PathBuf> {
         Some(usual.with_file_name("asked.png"))

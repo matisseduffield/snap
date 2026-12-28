@@ -49,6 +49,13 @@ thread_local! {
     static PINS: RefCell<HashMap<isize, Pin>> = RefCell::default();
 }
 
+/// How many there are, for the other threads.
+pub static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn count(pins: &HashMap<isize, Pin>) {
+    MANY.store(pins.len(), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn add(picture: RgbaImage, at: (i32, i32), look: PinLook) {
     if picture.width() == 0 || picture.height() == 0 {
         return;
@@ -112,7 +119,10 @@ fn show(picture: RgbaImage, at: (i32, i32), look: PinLook, class: &[u16]) {
         let y = place(at.1, picture.height(), info.rcMonitor.top, info.rcMonitor.bottom) - room;
         let pin = Pin { picture, look, scale: 1.0, solid: look.solid.clamp(10, 100), small: false, since: GetTickCount64(), goes: false };
         paint(window, &pin, Some((x, y)));
-        PINS.with_borrow_mut(|pins| pins.insert(window as isize, pin));
+        PINS.with_borrow_mut(|pins| {
+            pins.insert(window as isize, pin);
+            count(pins);
+        });
         ShowWindow(window, SW_SHOWNOACTIVATE);
         SetTimer(window, FADING, 10, None);
     }
@@ -247,7 +257,10 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
                     std::thread::spawn(move || copy_picture(&picture, quiet));
                 }
             }
-            WM_DESTROY => PINS.with_borrow_mut(|pins| _ = pins.remove(&(window as isize))),
+            WM_DESTROY => PINS.with_borrow_mut(|pins| {
+                pins.remove(&(window as isize));
+                count(pins);
+            }),
             _ => return DefWindowProcW(window, message, w, l),
         }
     }

@@ -8,6 +8,8 @@ use snap::{
 };
 use window::{EDGE, Section, TOP, nothing, rolled, search_field, title, two};
 
+mod places;
+
 const ROW: f32 = 46.0;
 const GAP: f32 = 12.0;
 /// What a card has above and below its rows, together.
@@ -50,6 +52,10 @@ fn also(words: &str) -> &'static str {
         "Fixed size" => "resolution exact pixels",
         "Steps count in" => "numbers letters",
         "Colours and sizes of the tools" => "reset draw style default",
+        "Where links are made" => "upload share online imgur imgbb catbox cloudflare s3 storage key account custom sharex sxcu",
+        "Make a link for each shot" => "upload share online automatically url",
+        "Copy the link, not the picture" => "url clipboard upload share",
+        "Links last" => "expire delete online days upload share",
         "Folder" => "path location place where saved save",
         "Folders inside it" => "subfolder sort date",
         "Named after" => "file name rename pattern",
@@ -283,6 +289,11 @@ impl<'a> Stack<'a> {
 
 /// A row of tiles, one of which counts. Gives back what was pressed.
 fn tiles<T: Copy + PartialEq, const N: usize>(stack: &mut Stack, caption: &str, all: [(T, Icon, Color32, &str); N], now: Option<T>) -> Option<T> {
+    tiles_with(stack, caption, all, now, None)
+}
+
+/// The same with a small tick on the one that's in use, which may be another than the one that's looked at.
+fn tiles_with<T: Copy + PartialEq, const N: usize>(stack: &mut Stack, caption: &str, all: [(T, Icon, Color32, &str); N], now: Option<T>, used: Option<T>) -> Option<T> {
     let (ui, ctx) = (stack.ui, stack.ui.ctx());
     let above = if caption.is_empty() { 0.0 } else { CAPTION };
     let place = stack.place(above + 118.0);
@@ -309,6 +320,12 @@ fn tiles<T: Copy + PartialEq, const N: usize>(stack: &mut Stack, caption: &str, 
         if on > 0.0 {
             painter.rect_stroke(rect.shrink(1.5 * (1.0 - on)), round(13.0), Stroke::new(2.0, colour.gamma_multiply(on)), egui::StrokeKind::Inside);
         }
+        let there = motion::turn(ctx, answer.id.with("used"), used == Some(value), motion::QUICK);
+        if there > 0.0 {
+            let spot = rect.right_top() + vec2(-17.0, 17.0);
+            painter.circle_filled(spot, 9.0 * (0.7 + 0.3 * there), GREEN.gamma_multiply(there));
+            draw(painter, spot, Icon::Tick, 11.0, 2.4, Color32::WHITE.gamma_multiply(there));
+        }
         focused(painter, rect, 13.0, &answer);
         if answer.clicked() {
             pressed = Some(value);
@@ -317,16 +334,17 @@ fn tiles<T: Copy + PartialEq, const N: usize>(stack: &mut Stack, caption: &str, 
     pressed
 }
 
-const PAGES: [(Section, &str); 6] =
-    [(Section::Capture, "Taking a shot"), (Section::Record, "Recording"), (Section::After, "After a shot"), (Section::Files, "Files"), (Section::Keys, "Keys"), (Section::General, "General")];
+const PAGES: [(Section, &str); 7] =
+    [(Section::Capture, "Taking a shot"), (Section::Record, "Recording"), (Section::After, "After a shot"), (Section::Link, "Link to share"), (Section::Files, "Files"), (Section::Keys, "Keys"), (Section::General, "General")];
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &egui::Ui, room: Rect, section: Section) {
         let ctx = ui.ctx().clone();
         let before = self.prefs.clone();
         // While a key is being chosen, what's pressed isn't looked for.
-        let asking = self.asking.is_some();
         let Some(panel) = &mut self.panel else { return };
+        // Nor is what's typed into a field of the page.
+        let asking = self.asking.is_some() || std::mem::take(&mut panel.typing);
         let search = search_field(ui, room, panel, "Find a setting", !asking).to_lowercase();
         let seek: Vec<String> = search.split_whitespace().map(str::to_owned).collect();
         title(ui, room, if seek.is_empty() { PAGES.iter().find(|(page, _)| *page == section).map_or("", |(_, words)| words) } else { "Found" });
@@ -339,7 +357,7 @@ impl App {
         let start = stack.top;
         if seek.is_empty() {
             self.one_page(&mut stack, section);
-            if section != Section::Keys {
+            if section.has_more() {
                 let mut advanced = self.prefs.advanced;
                 stack.rows("", |rows| {
                     rows.switch(Icon::Sliders, GREY, "Advanced options", &mut advanced);
@@ -365,7 +383,7 @@ impl App {
             for (section, words) in PAGES {
                 stack.found = Some(stack.begin(words));
                 self.one_page(&mut stack, section);
-                if section != Section::Keys {
+                if section.has_more() {
                     self.more_of(&mut stack, section);
                 }
                 if let Some((rows, back)) = stack.found.take() {
@@ -396,6 +414,7 @@ impl App {
             Section::After => self.after_page(stack),
             Section::Capture => self.capture_page(stack),
             Section::Record => self.record_page(stack),
+            Section::Link => self.link_page(stack),
             Section::Files => self.files_page(stack),
             Section::Keys => self.keys_page(stack),
             _ => self.general_page(stack),
@@ -887,6 +906,7 @@ impl App {
             }
             if yes {
                 self.prefs.reset();
+                self.updates.turn(false);
                 motion::settle(false);
                 self.hear();
                 self.say("As it came");

@@ -434,3 +434,35 @@ fn a_card_that_waits_and_what_comes_after_it_draw_nothing_anew() {
     screen.wait(1.0);
     assert!(screen.delay > Duration::from_secs(60), "{:?}", screen.ctx.repaint_causes());
 }
+
+/// The way it comes from the bar or Alt + F4, also when nothing is drawn.
+fn close_window(screen: &mut Screen) {
+    let mut input = RawInput::default();
+    input.viewports.entry(input.viewport_id).or_default().events.push(egui::ViewportEvent::Close);
+    let out = screen.ctx.clone().run_logic(&input, |ctx| screen.app.asked_to_close(ctx));
+    assert!(out.viewport_commands.values().flatten().any(|command| *command == egui::ViewportCommand::CancelClose), "all of Snap would end");
+    screen.wait(0.5);
+}
+
+#[test]
+fn closing_a_window_leaves_snap_running() {
+    let mut screen = screen(|_| {});
+    // Hidden, there's nothing to close.
+    close_window(&mut screen);
+    assert!(!screen.app.leaving);
+    screen.window(Section::General);
+    close_window(&mut screen);
+    assert!(screen.app.panel.is_none() && !screen.app.open);
+    screen.open(false);
+    close_window(&mut screen);
+    assert!(!screen.app.open && !screen.app.leaving);
+    screen.shoot(Job::Screen);
+    screen.until(|app| app.card.is_some());
+    close_window(&mut screen);
+    assert!(screen.app.card.is_none());
+    // While an area is chosen it stays, and the shot can still be taken.
+    screen.shoot(Job::Area);
+    close_window(&mut screen);
+    screen.drag(pos2(200.0, 200.0), pos2(500.0, 380.0));
+    screen.until(|app| app.card.is_some());
+}

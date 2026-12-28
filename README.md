@@ -1,13 +1,14 @@
 <p align="center"><img src="docs/banner.webp" alt="Snap: screenshots, videos and GIFs of just the part you want"></p>
 
 <p align="center"><a href="https://github.com/matisseduffield/snap/releases/latest/download/Snap.exe"><img src="docs/download.webp" width="260" alt="Download for Windows"></a><br>
-<sub>One small program. No installer, no account, nothing online.</sub></p>
+<sub>One small program. No installer, no account. Online only for links and new versions, if you switch those on.</sub></p>
 
 - **Print Screen,** then drag an area or click a window.
 - **Draw on it** first or afterwards: arrows, boxes, text, numbers, blur and more.
 - **You choose what happens next:** copied, saved, both, or it asks.
 - **Record** a video or a GIF of any part of the screen, with sound if you like.
 - **Scrolling shots** turn a long page into one picture, and any shot can be cropped.
+- **Share a link** to a shot, if you like. You choose who keeps it, and it's off until you do.
 - **Read the text** in a picture, or pick a colour off the screen.
 
 <p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Snap moving: drag an area, draw on it, or record it"><img src="docs/taking.webp" width="100%" align="top" alt="Take it: Drag, or click a window"><img src="docs/drawing.webp" width="100%" align="top" alt="Draw on it: Arrows, steps, highlights and blur, before it's even saved"><img src="docs/recording.webp" width="100%" align="top" alt="Record it: A video or a GIF of just that part, with sound if you like"><img src="docs/cropping.webp" width="100%" align="top" alt="Crop it: What's cut off stays until you're done"></p>

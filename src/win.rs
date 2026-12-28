@@ -6,6 +6,7 @@ use crate::{
     machine::{Grab, Machine, Pane, PinLook, is_secret, most_zoom, secret_parts},
     marks::Box2,
     names::When,
+    share::web::{Answer, Ask},
 };
 use image::RgbaImage;
 use std::{
@@ -36,6 +37,7 @@ mod film;
 mod keys;
 mod pins;
 mod scroll;
+mod web;
 
 #[doc(hidden)]
 pub use film::mp4_sink;
@@ -449,8 +451,17 @@ fn read(picture: &RgbaImage) -> Result<Vec<String>, String> {
 
 // ------------------------------------------------------------ asking for a place
 
-/// Windows' own dialog, for a folder or for a new file.
-fn ask(folder: bool, start: &Path) -> Option<PathBuf> {
+/// What somebody is asked for.
+#[derive(Clone, Copy)]
+enum Wants<'a> {
+    Folder,
+    New,
+    /// One that's there: what it's called, and its ending.
+    Old(&'a str, &'a str),
+}
+
+/// Windows' own dialog for that.
+fn ask(wants: Wants, start: &Path) -> Option<PathBuf> {
     use windows::{
         Win32::{
             System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
@@ -462,18 +473,23 @@ fn ask(folder: bool, start: &Path) -> Option<PathBuf> {
     let ask = || -> windows::core::Result<PathBuf> {
         unsafe {
             let place = |path: &Path| SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(path.as_os_str()), None);
-            let dialog: IFileDialog = if folder {
+            let (folder, new) = (matches!(wants, Wants::Folder), matches!(wants, Wants::New));
+            let dialog: IFileDialog = if !new {
                 CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?.into()
             } else {
                 CoCreateInstance::<_, IFileSaveDialog>(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?.into()
             };
             let how = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
-            dialog.SetOptions(if folder { how | FOS_PICKFOLDERS } else { how | FOS_OVERWRITEPROMPT })?;
+            dialog.SetOptions(if folder { how | FOS_PICKFOLDERS } else if new { how | FOS_OVERWRITEPROMPT } else { how | FOS_FILEMUSTEXIST })?;
             // Where that isn't there yet, the nearest that is.
-            if let Some(near) = start.ancestors().skip(usize::from(!folder)).find(|near| near.is_dir()).and_then(|near| place(near).ok()) {
+            if let Some(near) = start.ancestors().skip(usize::from(new)).find(|near| near.is_dir()).and_then(|near| place(near).ok()) {
                 dialog.SetFolder(&near)?;
             }
-            if !folder {
+            if let Wants::Old(says, ending) = wants {
+                let (name, all) = (HSTRING::from(says), HSTRING::from(format!("*.{ending}")));
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(name.as_ptr()), pszSpec: windows::core::PCWSTR(all.as_ptr()) }])?;
+                dialog.SetTitle(&name)?;
+            } else if new {
                 let ending = start.extension().unwrap_or_default().to_string_lossy().into_owned();
                 let (name, all) = (HSTRING::from(ending.to_uppercase()), HSTRING::from(format!("*.{ending}")));
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(name.as_ptr()), pszSpec: windows::core::PCWSTR(all.as_ptr()) }])?;
@@ -530,6 +546,10 @@ impl Machine for Pc {
         pins::clear();
     }
 
+    fn has_pins(&self) -> bool {
+        pins::MANY.load(std::sync::atomic::Ordering::Relaxed) > 0
+    }
+
     fn show(&self, file: &Path) {
         let path = file.to_string_lossy().replace('/', "\\");
         open("explorer.exe", Some(&format!("/select,\"{path}\"")));
@@ -539,12 +559,34 @@ impl Machine for Pc {
         open(&file.to_string_lossy().replace('/', "\\"), None);
     }
 
+    fn browse(&self, url: &str) {
+        if url.starts_with("https://") {
+            open(url, None);
+        }
+    }
+
+    fn send(&self, what: &Ask, sent: &dyn Fn(u32)) -> Result<Answer, String> {
+        web::send(what, sent)
+    }
+
+    fn pick_file(&self, says: &str, ending: &str) -> Option<PathBuf> {
+        ask(Wants::Old(says, ending), &std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("Downloads")).unwrap_or_default())
+    }
+
+    fn lock(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        web::lock(bytes)
+    }
+
+    fn unlock(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        web::unlock(bytes)
+    }
+
     fn ask_file(&self, usual: &Path) -> Option<PathBuf> {
-        ask(false, usual)
+        ask(Wants::New, usual)
     }
 
     fn ask_folder(&self, now: &Path) -> Option<PathBuf> {
-        ask(true, now)
+        ask(Wants::Folder, now)
     }
 
     /// If it doesn't fit there, Windows asks before deleting it for good.

@@ -14,7 +14,7 @@ const OPTION: f32 = 40.0;
 const BREAK: f32 = 13.0;
 
 #[derive(Clone, Copy)]
-enum Choice { Everything, Again, Colour, Window, Folder, Settings, Along, Quit }
+enum Choice { Update, Everything, Again, Colour, Window, Folder, Settings, Along, Quit }
 
 const TILES: [(Job, &str); 8] = [
     (Job::Area, "Area"), (Job::Window, "Window"), (Job::Screen, "Screen"), (Job::Scroll, "Scrolling"),
@@ -49,7 +49,11 @@ pub(super) fn job_look(job: Job) -> (Icon, Color32) {
 impl App {
     pub(super) fn whole(&self) -> Vec2 {
         let inside = match self.page {
-            Page::Menu => CHOICES.iter().map(|choice| if choice.is_some() { OPTION } else { BREAK }).sum(),
+            Page::Menu => {
+                let offer = if notice::offer(&self.updates).is_some() { OPTION } else { 0.0 };
+                offer + CHOICES.iter().map(|choice| if choice.is_some() { OPTION } else { BREAK }).sum::<f32>()
+            }
+            Page::News => notice::PAGE - 2.0 * MARGIN,
             Page::Main => HEAD + 2.0 * (TILE + GAP) + SHOTS + GAP + FOOT,
         };
         vec2(WIDTH, inside + 2.0 * MARGIN) + Vec2::splat(2.0 * ROOM)
@@ -57,7 +61,9 @@ impl App {
 
     pub(super) fn main(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         let mut area = sheet.shrink(MARGIN);
-        let line = pos2(area.right() - 15.0, area.top() + 13.0);
+        // The badge on the corner needs some of the room.
+        let badge = if self.updates.stage() == renew::Stage::Quiet { 0.0 } else { 9.0 };
+        let line = pos2(area.right() - 15.0 - badge, area.top() + 13.0);
         write(ui.painter(), pos2(area.left() + 6.0, line.y), NAME, bold(15.0), 120.0, TEXT);
         for (back, icon, words, section) in [(0.0, Icon::Sliders, "Settings", window::Section::Capture), (32.0, Icon::Photos, "All shots", window::Section::Shots)] {
             if icon_button(ui, line - vec2(back, 0.0), 28.0, icon, words).clicked() {
@@ -112,7 +118,10 @@ impl App {
     pub(super) fn small_shot(&mut self, ui: &egui::Ui, rect: Rect, shot: &Shot, wishes: &[Wish]) -> Option<Wish> {
         let ctx = ui.ctx();
         // A recording has a small picture of its own, and is played rather than drawn on.
-        let wishes = if shot.is_film() { &[Wish::Play, Wish::Copy] } else { wishes };
+        let mut wishes = if shot.is_film() { vec![Wish::Play, Wish::Copy] } else { wishes.to_vec() };
+        if rect.width() > 150.0 && self.linked() {
+            wishes.push(Wish::Link);
+        }
         let id = Id::unique(("small shot", &shot.file));
         let answer = press(ui, rect, id, &shot.name());
         let painter = ui.painter();
@@ -153,7 +162,8 @@ impl App {
 
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, sheet: Rect) {
         let mut top = sheet.top() + MARGIN;
-        for choice in CHOICES {
+        let offer = notice::offer(&self.updates);
+        for choice in offer.is_some().then_some(Some(Choice::Update)).into_iter().chain(CHOICES) {
             let Some(choice) = choice else {
                 let y = motion::near(ui.ctx(), top + BREAK / 2.0) + 0.5 / ui.ctx().pixels_per_point();
                 ui.painter().hline(sheet.left() + 18.0..=sheet.right() - 18.0, y, Stroke::new(1.0, white(20)));
@@ -164,6 +174,7 @@ impl App {
             top += OPTION;
             let of = |job: Job, words: &'static str| (job_look(job).0, job_look(job).1, words, None);
             let (icon, colour, words, on) = match choice {
+                Choice::Update => (Icon::Get, BLUE, offer.as_deref().unwrap_or_default(), None),
                 Choice::Everything => of(Job::Everything, "All screens"),
                 Choice::Again => of(Job::Again, "Same area again"),
                 Choice::Colour => of(Job::Colour, "Pick a colour"),
@@ -185,6 +196,10 @@ impl App {
                 continue;
             }
             match choice {
+                Choice::Update => {
+                    self.updates.get();
+                    self.page = Page::News;
+                }
                 Choice::Everything => self.start(Job::Everything, false),
                 Choice::Again => self.start(Job::Again, false),
                 Choice::Colour => self.start(Job::Colour, false),

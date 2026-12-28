@@ -13,6 +13,7 @@ pub mod marks;
 pub mod names;
 pub mod prefs;
 pub mod scroll;
+pub mod share;
 pub mod shots;
 #[cfg(windows)]
 pub mod win;

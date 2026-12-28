@@ -18,11 +18,31 @@ pub struct Shot {
     /// For a recording: how many seconds it is, at least one, and a small picture of it.
     pub long: u32,
     pub still: Option<PathBuf>,
+    /// Its link, how it's taken offline (see `share::Accounts::undo`), and when both end by themselves, or nought.
+    pub link: String,
+    pub undo: String,
+    pub ends: u64,
 }
 
 impl Shot {
     pub fn is_film(&self) -> bool {
         self.long > 0
+    }
+
+    /// Whether something of it can still be online.
+    pub fn is_online(&self, now: u64) -> bool {
+        !(self.undo.is_empty() && self.link.is_empty()) && (self.ends == 0 || now < self.ends)
+    }
+
+    /// Whether it can be taken away from there.
+    pub fn can_undo(&self, now: u64) -> bool {
+        !self.undo.is_empty() && self.is_online(now)
+    }
+
+    /// Its link, if that still leads somewhere.
+    pub fn good_link(&self, now: u64) -> Option<&str> {
+        // Not one that ends while it's being sent to somebody.
+        (!self.link.is_empty() && (self.ends == 0 || now + 3600 < self.ends)).then_some(&self.link)
     }
 
     pub fn name(&self) -> String {

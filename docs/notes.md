@@ -7,6 +7,8 @@
 - **Click** the icon for the popup: every way to take a shot or record, the last ones, and what happens after a shot. **Right-click** for the menu.
 - After a shot a small card shows it, with drawing, copying, reading its text, pinning it on the screen and opening its folder.
 - While drawing on a shot that was taken, **C** crops it: **drag** the frame, **Enter** to crop, **Esc** to go back. What's cropped off stays there until you're done, so a crop can be made wider again.
+- **Link to share**, in the settings, is off until you choose who keeps the pictures: ImgBB, Catbox or Imgur, and under Advanced options a storage of your own (Cloudflare R2 and others that work like Amazon S3) or any address that takes files. **Test** sends a small made-up picture first. Then the card and the list have a link button, and a switch makes one for each shot. Anyone with the link can see the picture. **Take it offline** in the list deletes it, or opens the page that does, where the place allows it.
+- **Custom** also opens ShareX's custom uploader files (`.sxcu`), if they send a file and want no words typed in between. Nothing in such a file is run, and the page shows where it sends to before you use it.
 - Every job can have two keys. They're changed in the settings, under Keys.
 
 ## Where things are
@@ -16,6 +18,8 @@
 - `marks.rs` holds what's drawn on a shot, `bake.rs` puts it into the picture, `effects.rs` has blur and the like, `crop.rs` the frame of a crop.
 - `film.rs` and `win/film.rs` record, `gif.rs` writes GIFs, `scroll.rs` puts a long page together.
 - Videos are MP4 files, made by Windows' own encoder (Media Foundation). Nothing else is needed or installed.
+- `share` is what's sent to each place to make a link and what comes back, `win/web.rs` sends it, `src/app/link.rs` decides when, and `src/app/settings/places.rs` is its page. Keys are locked with Windows' own data protection, in `places.key` beside the settings. The name of the file isn't sent. Only https is used, except for an address in your own house.
+- The signatures in the tests of `share/storage.rs` were made with Amazon's own botocore, with a made-up key and a fixed time, so they check ours against theirs.
 - `popup` is shared with the other apps: the icon, placing the popup, movement, colours, lines and fonts.
 - Reading text is done by Windows itself, on your PC.
 
@@ -25,6 +29,36 @@ Rust 1.95 or newer: `cargo build --release`. The program is `target\release\snap
 
 `SNAP_PICTURES=<folder> SNAP_DESK=<a 1920x1080 png> cargo test pictures -- --ignored` draws every page without a window, on a made-up desktop.
 
+`cargo run --example upload_here` is a small place for pictures on your own PC, to try links without sending anything anywhere.
+
 On Windows, `cargo run --example film_check` records without showing anything and says what came of it. With `-- --window` it opens a small window of its own and records that.
 
 In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.
+
+## New versions
+
+Off until someone switches on "Tell me about new versions" on the About page. While it's off nothing is ever asked. Switched on it asks
+GitHub right away and then once a day, for one small text beside the newest release, `update.txt`. GitHub sees the name Snap and an
+address, as with any download, and nothing else.
+
+- `renew/` does the work and has no window code: looking, getting, checking, putting in place. `popup/src/notice.rs` is what's seen: a
+  dot on the icon, a badge on the popup's corner, the page it opens, a line in the menu, and the card and switch on the About page.
+  Both are the same in every app.
+- Leaving the badge alone changes nothing. **Later** hides it for that version; the menu and the About page still have the update. The
+  badge comes back with the next version.
+- `update.txt` says the version, the size and the SHA-256 of the program, and is signed (ECDSA, P-256, by Windows' own code). The public
+  half of the key is `KEYS` in `renew/src/lib.rs`. The other half is only on the PC that makes the releases, where Windows doesn't give
+  it out. Another app's text, an older version, or a text or program with one bit changed is refused before anything is run. Windows'
+  virus scanner sees it too.
+- The new program is put beside the old one, the settings are copied to `previous`, and the two change names. If the new one doesn't say
+  within a minute that it has started, the old one and its files come back. Otherwise the old one stays as `Snap (previous).exe`.
+
+A release, on the PC with the key:
+
+1. The tag `v0.5.0` makes GitHub test, build and put up a draft, which nobody else sees. The build's log has the SHA-256 of `Snap.exe`.
+2. Download `Snap.exe` from the draft and compare: `Get-FileHash Snap.exe` has to say the same as the log.
+3. Sign it with the tool there, which writes `update.txt`, and upload that to the draft.
+4. Only then publish the draft as the latest release. Apps look at the latest one only, and one without `update.txt` tells nobody anything.
+
+`cargo test -p renew --features renew/trial` runs the whole of it with programs that take each other's place. With that feature
+`RENEW_FROM` and `RENEW_KEY` say whom to ask and which key counts; the real program doesn't have it.

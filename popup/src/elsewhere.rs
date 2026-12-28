@@ -50,3 +50,9 @@ pub fn watch() {}
 pub fn has_focus() {}
 
 pub fn screen_in_use() -> (i32, i32, i32, i32) { (0, 0, 1280, 720) }
+
+pub fn is_open() -> bool { false }
+pub fn set_dot(_: bool) {}
+pub fn step_aside() {}
+pub fn come_back(_: bool) {}
+pub fn is_aside() -> bool { false }

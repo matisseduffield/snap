@@ -5,7 +5,7 @@ use eframe::egui::{self, Color32, Id, Key, Painter, PointerButton, Pos2, Rect, S
 use image::RgbaImage;
 use popup::{
     look::{self, BLUE, QUIET, ROOM, TEXT, WIDTH, bold, medium, white},
-    motion, paint,
+    motion, notice, paint,
     platform::{self, Event, Window},
     sound::Sound,
 };
@@ -31,6 +31,7 @@ use std::{
 mod card;
 mod cover;
 mod film;
+mod link;
 mod parts;
 #[cfg(test)]
 mod pictures;
@@ -46,13 +47,19 @@ use film::Film;
 use popup_page::square;
 use parts::*;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MARGIN: f32 = 8.0;
 pub const WINDOW: Vec2 = vec2(860.0, 580.0);
 /// How long the popup takes to be gone from the screen before that's shot.
 const GONE: u64 = 180;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Page { Main, Menu }
+pub enum Page {
+    Main,
+    Menu,
+    /// What the new version brings.
+    News,
+}
 
 /// A finished picture and where it came from.
 #[derive(Clone, Default)]
@@ -94,6 +101,14 @@ enum News {
     /// A scrolling shot is this high by now, and then it's done.
     Scrolled(u32),
     Tall(Result<Long, String>),
+    /// A shot was sent to where links are made.
+    Linked(link::Sent, Result<snap::share::Link, String>),
+    /// What came of sending a made-up picture.
+    Tested(Result<String, String>),
+    /// An upload file was opened. None if nobody chose one.
+    Place(Option<Result<snap::share::custom::Custom, String>>),
+    /// A shot isn't online any more, or it still is.
+    Undone(PathBuf, Result<(), String>),
     Read(Result<String, String>),
     /// What's written on a shot that was saved.
     Found(PathBuf, String),
@@ -150,6 +165,8 @@ pub struct App {
     resume: Option<window::Panel>,
     toast: Option<Toast>,
     along: bool,
+    /// Those that a link is being made for.
+    sending: Vec<PathBuf>,
 
     unseen: bool,
     hushed: bool,
@@ -159,6 +176,9 @@ pub struct App {
     /// The popup has closed, and is still fading.
     leaving: bool,
     size: Vec2,
+    updates: renew::Updates,
+    /// It lets go of its keys while a new version starts.
+    without_keys: bool,
     /// For tests and pictures: the time it is.
     frozen: Option<u64>,
     #[cfg(test)]
@@ -198,6 +218,10 @@ impl App {
         let window = Window::of(cc);
         let (tell, events) = mpsc::channel();
         let mut app = Self::with(cc.egui_ctx.clone(), window, std::env::var_os("SNAP_DIR").map_or_else(platform::data_folder, PathBuf::from), machine::find(), events);
+        // The one with a made-up screen isn't the one to replace.
+        if !app.machine.pretends() {
+            app.updates = notice::begin(&cc.egui_ctx, NAME, VERSION, &["settings.json", "shots.json", "places.key"]);
+        }
         platform::set_anchor(app.prefs.anchor);
         platform::set_icon(tray_picture(false), NAME.into());
         let waker = cc.egui_ctx.clone();
@@ -223,6 +247,8 @@ impl App {
     fn with(ctx: egui::Context, window: Window, folder: PathBuf, machine: Arc<dyn Machine>, events: mpsc::Receiver<Event>) -> Self {
         let (tell, news) = mpsc::channel();
         Self {
+            updates: notice::asleep(NAME, VERSION, &folder),
+            without_keys: false,
             ctx,
             window,
             prefs: Prefs::load(&folder.join("settings.json")),
@@ -237,6 +263,7 @@ impl App {
             wanted: 0,
             heard: HashMap::new(),
             asking: None,
+            sending: Vec::new(),
             picking: false,
             page: Page::Main,
             drawn: Page::Main,
@@ -482,6 +509,9 @@ impl App {
                 self.aside(move |machine| News::Found(file, machine.read(&picture).unwrap_or_default().join("\n")));
             }
         }
+        // A shot that Snap asks about waits for the answer.
+        let sends = first && !asks && self.prefs.does(Task::Link);
+        let sent = sends.then(|| taken.clone());
         if first {
             let hushed = taken.game && !self.prefs.card_in_games && !asks && done.wrong.is_none();
             // One that asks comes before the window does, or nobody would hear of the shot again.
@@ -509,6 +539,9 @@ impl App {
             self.say_bad(why);
         } else if let Some(note) = note {
             self.say(note);
+        }
+        if let Some(taken) = sent {
+            self.make_link(taken, false);
         }
     }
 
@@ -576,6 +609,10 @@ impl App {
                 News::Filmed(made) => self.filmed(made),
                 News::Scrolled(high) => self.scrolled(high),
                 News::Tall(long) => self.tall(long),
+                News::Linked(sent, made) => self.was_linked(sent, made),
+                News::Tested(how) => self.was_tested(how),
+                News::Place(found) => self.place_found(found),
+                News::Undone(file, how) => self.was_undone(&file, how),
                 News::Read(Ok(words)) => {
                     self.sound(Sound::Copy);
                     if self.open {
@@ -674,13 +711,16 @@ impl App {
         let prefs = self.prefs.clone();
         let at = self.now();
         if taken.reel.is_some() {
-            if let Some(file) = taken.saved {
+            if wish == Wish::Link {
+                self.make_link(taken, true);
+            } else if let Some(file) = taken.saved {
                 self.grant_film(wish, &file);
             }
             return;
         }
         match wish {
             Wish::Play | Wish::Bin => {}
+            Wish::Link => self.make_link(taken, true),
             Wish::Draw => self.draw_on(taken),
             Wish::Copy => self.aside(move |machine| News::Said(machine.copy_picture(&taken.picture, !prefs.to_clips).map(|()| "Copied"))),
             Wish::Pin => {
@@ -705,8 +745,13 @@ impl App {
 
     /// The same for one from the list, which has to be opened first. What it's for matters: drawing changes what's in it.
     fn grant_shot(&mut self, wish: card::Wish, shot: &Shot) {
-        if shot.is_film() {
+        if shot.is_film() && wish != card::Wish::Link {
             return self.grant_film(wish, &shot.file);
+        }
+        if wish == card::Wish::Link {
+            // The file is sent as it is.
+            let reel = shot.is_film().then_some((shot.long, 0));
+            return self.make_link(Taken { saved: Some(shot.file.clone()), reel, ..Default::default() }, true);
         }
         let file = shot.file.clone();
         self.aside(move |_| {
@@ -827,6 +872,10 @@ impl App {
     }
 
     fn keep_prefs(&mut self) {
+        // A new version that's starting has the files to itself.
+        if platform::is_aside() {
+            return;
+        }
         if let Err(why) = self.prefs.save(&self.folder.join("settings.json")) {
             self.say_bad(format!("Not saved. {why}"));
         }
@@ -864,12 +913,7 @@ impl App {
 
     fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.cover.is_none() {
-                self.close();
-            }
-        }
+        notice::drawn(&ctx);
         self.watch_film(&ctx);
         if self.cover.is_some() {
             return self.draw_cover(ui);
@@ -898,7 +942,7 @@ impl App {
         let whole = self.whole();
         let sheet = Rect::from_min_size(Pos2::ZERO, whole).shrink(ROOM);
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
@@ -906,7 +950,11 @@ impl App {
             self.had_focus = true;
             platform::has_focus();
         }
-        let gone = self.open && (escape || beside || left);
+        let back = escape && self.page == Page::News;
+        if back {
+            self.page = Page::Main;
+        }
+        let gone = self.open && (escape && !back || beside || left);
         if gone {
             self.close();
         } else if self.open && !focused && self.had_focus {
@@ -928,7 +976,17 @@ impl App {
             let whole = std::mem::replace(ui, page);
             match self.page {
                 Page::Menu => self.menu(ui, sheet),
-                Page::Main => self.main(ui, sheet),
+                Page::Main => {
+                    self.main(ui, sheet);
+                    if notice::badge(ui, sheet, &self.updates) {
+                        self.page = Page::News;
+                    }
+                }
+                Page::News => {
+                    if !notice::page(ui, sheet, &self.updates, NAME, mark) {
+                        self.page = Page::Main;
+                    }
+                }
             }
             *ui = whole;
             self.draw_toast(ui, sheet);
@@ -970,6 +1028,21 @@ impl App {
         painter.galley(pos2(rect.center().x, rect.center().y - galley.size().y / 2.0), galley, ink);
     }
 
+    /// The bar and Alt + F4 can ask any window to close. That's for the window: Snap goes on, or the keys would do nothing any more.
+    fn asked_to_close(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if self.cover.is_some() {
+            // Escape is for that.
+        } else if self.card.is_some() {
+            self.put_card_away();
+        } else if self.panel.is_some() || self.open {
+            self.close();
+        }
+    }
+
     fn close(&mut self) {
         self.put_away();
         if self.panel.take().is_some() {
@@ -990,8 +1063,29 @@ impl App {
         }
     }
 
+    /// Whether a new version can take over: not in the middle of a shot, a recording or an upload, and not while something that would be
+    /// gone afterwards is on the screen.
+    fn is_free(&self) -> bool {
+        let shows = self.cover.is_some() || self.card.is_some() || self.film.is_some() || !self.held.is_empty() || self.machine.has_pins();
+        !shows && self.busy.is_none_or(|since| since.elapsed() > Duration::from_secs(15)) && self.sending.is_empty() && self.asking.is_none() && Arc::strong_count(&self.saving) == 1
+    }
+
+    /// Two copies can't have the same keys, so the new version gets them before it asks. If it didn't start, they're taken again.
+    fn lend_keys(&mut self) {
+        let starts = self.updates.stage() == renew::Stage::Starting;
+        if starts != self.without_keys {
+            self.without_keys = starts;
+            if starts {
+                self.machine.hear(Vec::new(), false, Arc::new(|_| {}));
+            } else {
+                self.hear();
+            }
+        }
+    }
+
     fn put_away(&mut self) {
         (self.had_focus, self.open) = (false, false);
+        self.updates.seen();
     }
 
     fn open_window(&mut self, section: window::Section) {
@@ -1101,8 +1195,15 @@ fn encode(picture: &RgbaImage, format: Format, quality: u8) -> Result<Vec<u8>, S
 
 impl eframe::App for App {
     /// Also runs while everything is hidden.
-    fn logic(&mut self, _: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.asked_to_close(ctx);
+        // A new version is taking over, and whatever comes in is for that one.
+        if platform::is_aside() {
+            return;
+        }
         self.take_events();
+        notice::tend(&self.updates, NAME, self.is_free());
+        self.lend_keys();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
