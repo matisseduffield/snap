@@ -1,0 +1,375 @@
+//! Puts frames and sound into an MP4 with Windows' own Media Foundation.
+//! Some editions of Windows come without it, so it's looked for when it's needed: Snap has to start there too.
+
+use super::*;
+use crate::film::{
+    Sink,
+    dots::{bits, nv12},
+    tones::{RATE, lasts},
+};
+use std::sync::{Condvar, OnceLock};
+use windows::{
+    Win32::{Foundation::E_NOTIMPL, Media::MediaFoundation::*},
+    core::{Error, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Result as Done, implement},
+};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+
+type Raw = *mut std::ffi::c_void;
+type Make = unsafe extern "system" fn(*mut Raw) -> HRESULT;
+
+/// What's used of `mfplat.dll` and `mfreadwrite.dll`.
+struct Parts {
+    start: unsafe extern "system" fn(u32, u32) -> HRESULT,
+    stop: unsafe extern "system" fn() -> HRESULT,
+    attributes: unsafe extern "system" fn(*mut Raw, u32) -> HRESULT,
+    kind: Make,
+    sample: Make,
+    tracked: Make,
+    memory: unsafe extern "system" fn(u32, *mut Raw) -> HRESULT,
+    file: unsafe extern "system" fn(MF_FILE_ACCESSMODE, MF_FILE_OPENMODE, MF_FILE_FLAGS, PCWSTR, *mut Raw) -> HRESULT,
+    writer: unsafe extern "system" fn(PCWSTR, Raw, Raw, *mut Raw) -> HRESULT,
+}
+
+fn parts() -> Option<&'static Parts> {
+    static PARTS: OnceLock<Option<Parts>> = OnceLock::new();
+    let find = || unsafe {
+        let load = |name: &str| Some(LoadLibraryExW(super::wide(name).as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)).filter(|library| !library.is_null());
+        let (platform, files) = (load("mfplat.dll")?, load("mfreadwrite.dll")?);
+        // Each has the shape that Microsoft's headers give it.
+        macro_rules! part {
+            ($library:expr, $name:literal) => {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(GetProcAddress($library, $name.as_ptr().cast())?)
+            };
+        }
+        Some(Parts {
+            start: part!(platform, c"MFStartup"),
+            stop: part!(platform, c"MFShutdown"),
+            attributes: part!(platform, c"MFCreateAttributes"),
+            kind: part!(platform, c"MFCreateMediaType"),
+            sample: part!(platform, c"MFCreateSample"),
+            tracked: part!(platform, c"MFCreateTrackedSample"),
+            memory: part!(platform, c"MFCreateMemoryBuffer"),
+            file: part!(platform, c"MFCreateFile"),
+            writer: part!(files, c"MFCreateSinkWriterFromURL"),
+        })
+    };
+    PARTS.get_or_init(find).as_ref()
+}
+
+fn made<T: Interface>(make: impl FnOnce(*mut Raw) -> HRESULT) -> Done<T> {
+    let mut raw = null_mut();
+    make(&mut raw).ok()?;
+    if raw.is_null() { Err(Error::empty()) } else { Ok(unsafe { T::from_raw(raw) }) }
+}
+
+/// For as long as it's there, Media Foundation is on.
+struct On(&'static Parts);
+
+impl On {
+    fn new() -> Result<Self, String> {
+        let parts = parts().ok_or("This Windows comes without its video parts. Add the Media Feature Pack in Windows’ settings, under Optional features.")?;
+        unsafe { (parts.start)(MF_VERSION, MFSTARTUP_LITE) }.ok().map_err(|e| say(&e))?;
+        Ok(Self(parts))
+    }
+
+    fn attributes(&self) -> Done<IMFAttributes> {
+        made(|to| unsafe { (self.0.attributes)(to, 8) })
+    }
+
+    fn kind(&self, major: &GUID, sub: &GUID) -> Done<IMFMediaType> {
+        let kind: IMFMediaType = made(|to| unsafe { (self.0.kind)(to) })?;
+        unsafe {
+            kind.SetGUID(&MF_MT_MAJOR_TYPE, major)?;
+            kind.SetGUID(&MF_MT_SUBTYPE, sub)?;
+        }
+        Ok(kind)
+    }
+
+    /// Memory that `fill` writes into.
+    fn memory(&self, long: usize, fill: impl FnOnce(&mut [u8])) -> Done<IMFMediaBuffer> {
+        let memory: IMFMediaBuffer = made(|to| unsafe { (self.0.memory)(long as u32, to) })?;
+        unsafe {
+            let mut at = null_mut();
+            memory.Lock(&mut at, None, None)?;
+            fill(std::slice::from_raw_parts_mut(at, long));
+            memory.Unlock()?;
+            memory.SetCurrentLength(long as u32)?;
+        }
+        Ok(memory)
+    }
+}
+
+impl Drop for On {
+    fn drop(&mut self) {
+        let _ = unsafe { (self.0.stop)() };
+    }
+}
+
+/// What went wrong, in words.
+fn say(e: &Error) -> String {
+    match e.code().0 as u32 {
+        0x8007_0070 | 0x8007_0027 => "The disk is full".into(),
+        0x8007_0005 => "Windows doesn’t let Snap write in that folder".into(),
+        code => format!("Windows couldn’t make the video ({code:08X})"),
+    }
+}
+
+/// How many frames are on their way to the file. They're counted, as Windows takes more than it can get done.
+#[derive(Default)]
+struct Waiting { many: Mutex<usize>, less: Condvar }
+
+impl Waiting {
+    /// Waits until one more may go. False if nothing moves.
+    fn one_more(&self, most: usize) -> bool {
+        let Ok(many) = self.many.lock() else { return false };
+        match self.less.wait_timeout_while(many, Duration::from_secs(10), |many| *many >= most) {
+            Ok((mut many, late)) if !late.timed_out() => {
+                *many += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn one_less(&self) {
+        if let Ok(mut many) = self.many.lock() {
+            *many = many.saturating_sub(1);
+        }
+        self.less.notify_all();
+    }
+}
+
+/// Windows calls this when it's done with a frame.
+#[implement(IMFAsyncCallback)]
+struct Through(Arc<Waiting>);
+
+impl IMFAsyncCallback_Impl for Through_Impl {
+    fn GetParameters(&self, _: *mut u32, _: *mut u32) -> Done<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Invoke(&self, _: windows::core::Ref<IMFAsyncResult>) -> Done<()> {
+        self.0.one_less();
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct How { pub wide: u32, pub high: u32, pub rate: u32, pub quality: u32, pub sound: bool }
+
+/// Whether the graphics card made a proper video of this size and rate, once it's been tried.
+static TRIED: Mutex<Vec<(How, bool)>> = Mutex::new(Vec::new());
+
+fn hard(how: How) -> Option<bool> {
+    TRIED.lock().ok()?.iter().find(|(tried, _)| *tried == how).map(|(_, went)| *went)
+}
+
+fn remember(how: How, went: bool) {
+    if let Ok(mut tried) = TRIED.lock() {
+        tried.retain(|(other, _)| *other != how);
+        tried.push((how, went));
+    }
+}
+
+/// Everything in it goes in this order: the writer first, and Media Foundation itself last.
+pub(super) struct Mp4 {
+    writer: IMFSinkWriter,
+    stream: IMFByteStream,
+    video: u32,
+    sound: u32,
+    how: How,
+    /// The graphics card does the work.
+    pub hard: bool,
+    /// The newest frame. It's written when it's known how long it's there.
+    last: Option<(IMFMediaBuffer, i64)>,
+    waiting: Arc<Waiting>,
+    on: On,
+}
+
+// Media Foundation's parts may be used from any thread, and this is only ever used by one at a time.
+unsafe impl Send for Mp4 {}
+
+fn ticks(at: Duration) -> i64 {
+    (at.as_nanos() / 100) as i64
+}
+
+fn two(high: u32, low: u32) -> u64 {
+    u64::from(high) << 32 | u64::from(low)
+}
+
+impl Mp4 {
+    pub fn new(file: &Path, how: How) -> Result<Self, String> {
+        let card = hard(how).unwrap_or_else(|| {
+            let went = Self::open(file, how, true).and_then(Self::try_out).is_ok();
+            let _ = crate::disk::patiently(|| std::fs::remove_file(file));
+            remember(how, went);
+            went
+        });
+        if card && let Ok(ready) = Self::open(file, how, true) {
+            return Ok(ready);
+        }
+        Self::open(file, how, false)
+    }
+
+    fn open(file: &Path, how: How, hard: bool) -> Result<Self, String> {
+        let on = On::new()?;
+        Self::begin(on, file, how, hard).map_err(|e| say(&e))
+    }
+
+    fn begin(on: On, file: &Path, how: How, hard: bool) -> Done<Self> {
+        unsafe {
+            // Given as a stream and with its kind, as the name ends in something that Windows doesn't know.
+            let name = HSTRING::from(file.as_os_str());
+            let stream: IMFByteStream = made(|to| (on.0.file)(MF_ACCESSMODE_READWRITE, MF_OPENMODE_DELETE_IF_EXIST, MF_FILEFLAGS_NONE, PCWSTR(name.as_ptr()), to))?;
+            let about = on.attributes()?;
+            about.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
+            about.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, u32::from(hard))?;
+            // It would hold up the frames until there's sound to go with them. What's waiting is counted here instead.
+            about.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+            let writer: IMFSinkWriter = made(|to| (on.0.writer)(PCWSTR::null(), stream.as_raw(), about.as_raw(), to))?;
+
+            let picture = |sub: &GUID| -> Done<IMFMediaType> {
+                let kind = on.kind(&MFMediaType_Video, sub)?;
+                kind.SetUINT64(&MF_MT_FRAME_SIZE, two(how.wide, how.high))?;
+                kind.SetUINT64(&MF_MT_FRAME_RATE, two(how.rate, 1))?;
+                kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, two(1, 1))?;
+                kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+                kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+                kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+                kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+                kind.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+                Ok(kind)
+            };
+            let out = picture(&MFVideoFormat_H264)?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, bits(how.wide, how.high, how.rate, how.quality))?;
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+            let video = writer.AddStream(&out)?;
+            let into = picture(&MFVideoFormat_NV12)?;
+            into.SetUINT32(&MF_MT_DEFAULT_STRIDE, how.wide)?;
+            into.SetUINT32(&MF_MT_SAMPLE_SIZE, how.wide * how.high * 3 / 2)?;
+            into.SetUINT32(&MF_MT_FIXED_SIZE_SAMPLES, 1)?;
+            into.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+            // A whole picture every two seconds, so that a player can jump about in it.
+            let wish = on.attributes()?;
+            wish.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32)?;
+            wish.SetUINT32(&CODECAPI_AVEncMPVGOPSize, how.rate * 2)?;
+            if writer.SetInputMediaType(video, &into, &wish).is_err() {
+                writer.SetInputMediaType(video, &into, None)?;
+            }
+
+            let mut sound = 0;
+            if how.sound {
+                let tone = |sub: &GUID, block: u32, each: u32| -> Done<IMFMediaType> {
+                    let kind = on.kind(&MFMediaType_Audio, sub)?;
+                    kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+                    kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE)?;
+                    kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+                    kind.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, block)?;
+                    kind.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, each)?;
+                    Ok(kind)
+                };
+                let out = tone(&MFAudioFormat_AAC, 1, 24_000)?;
+                out.SetUINT32(&MF_MT_AAC_PAYLOAD_TYPE, 0)?;
+                sound = writer.AddStream(&out)?;
+                let into = tone(&MFAudioFormat_PCM, 4, RATE * 4)?;
+                into.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
+                writer.SetInputMediaType(sound, &into, None)?;
+            }
+            writer.BeginWriting()?;
+            Ok(Self { writer, stream, video, sound, how, hard, last: None, waiting: Arc::default(), on })
+        }
+    }
+
+    /// A few grey frames, to see if the graphics card is up to it. Nothing's lost yet if it isn't.
+    fn try_out(mut self) -> Result<(), String> {
+        let grey = vec![0x80; self.how.wide as usize * self.how.high as usize * 4];
+        let rate = self.how.rate;
+        let each = |at| crate::film::clock::place(at, rate);
+        for at in 0..8 {
+            self.frame(&grey, each(at))?;
+        }
+        let long = each(8);
+        if self.how.sound {
+            self.sound(&vec![0; crate::film::tones::pairs(long) as usize * 2], Duration::ZERO)?;
+        }
+        Box::new(self).finish(long)
+    }
+
+    /// Writes the newest frame, now that it's known until when it's there.
+    fn pass(&mut self, until: i64) -> Result<(), String> {
+        let Some((memory, at)) = self.last.take() else { return Ok(()) };
+        // All that may wait at once: enough for any card, and never more than about a quarter of a gigabyte.
+        let most = (256 << 20) / (self.how.wide as usize * self.how.high as usize * 3 / 2).max(1);
+        if !self.waiting.one_more(most.clamp(12, 32)) {
+            remember(self.how, false);
+            return Err("Windows got stuck making the video".into());
+        }
+        let write = || -> Done<()> {
+            unsafe {
+                let tracked: IMFTrackedSample = made(|to| (self.on.0.tracked)(to)).inspect_err(|_| self.waiting.one_less())?;
+                let told: IMFAsyncCallback = Through(self.waiting.clone()).into();
+                tracked.SetAllocator(&told, None::<&IUnknown>).inspect_err(|_| self.waiting.one_less())?;
+                let sample: IMFSample = tracked.cast()?;
+                sample.AddBuffer(&memory)?;
+                sample.SetSampleTime(at)?;
+                sample.SetSampleDuration((until - at).max(1))?;
+                self.writer.WriteSample(self.video, &sample)
+            }
+        };
+        write().map_err(|e| self.failed(&e))
+    }
+
+    fn failed(&self, e: &Error) -> String {
+        // The next recording is made without the graphics card, unless it was the disk.
+        let said = say(e);
+        if self.hard && !said.contains("disk") {
+            remember(self.how, false);
+        }
+        said
+    }
+}
+
+impl Sink for Mp4 {
+    fn frame(&mut self, dots: &[u8], at: Duration) -> Result<(), String> {
+        let (wide, high) = (self.how.wide as usize, self.how.high as usize);
+        if dots.len() < wide * high * 4 {
+            return Err("That frame is too small".into());
+        }
+        self.pass(ticks(at))?;
+        let memory = self.on.memory(wide * high * 3 / 2, |out| nv12(&dots[..wide * high * 4], wide, high, out)).map_err(|e| self.failed(&e))?;
+        self.last = Some((memory, ticks(at)));
+        Ok(())
+    }
+
+    fn again(&mut self, at: Duration) -> Result<bool, String> {
+        let Some((memory, _)) = self.last.clone() else { return Ok(false) };
+        self.pass(ticks(at))?;
+        // Nobody writes into it any more, so it can be in the file twice.
+        self.last = Some((memory, ticks(at)));
+        Ok(true)
+    }
+
+    fn sound(&mut self, samples: &[i16], at: Duration) -> Result<(), String> {
+        if !self.how.sound || samples.len() < 2 {
+            return Ok(());
+        }
+        let write = || -> Done<()> {
+            let memory = self.on.memory(samples.len() * 2, |out| out.as_chunks_mut::<2>().0.iter_mut().zip(samples).for_each(|(out, one)| *out = one.to_le_bytes()))?;
+            unsafe {
+                let sample: IMFSample = made(|to| (self.on.0.sample)(to))?;
+                sample.AddBuffer(&memory)?;
+                sample.SetSampleTime(ticks(at))?;
+                sample.SetSampleDuration(ticks(at + lasts(samples.len() as u64 / 2)) - ticks(at))?;
+                self.writer.WriteSample(self.sound, &sample)
+            }
+        };
+        write().map_err(|e| self.failed(&e))
+    }
+
+    fn finish(mut self: Box<Self>, long: Duration) -> Result<(), String> {
+        // If the last frame can't be written any more, what came before still makes a whole file.
+        let _ = self.pass(ticks(long));
+        unsafe { self.writer.Finalize() }.map_err(|e| self.failed(&e))?;
+        let _ = unsafe { self.stream.Close() };
+        Ok(())
+    }
+}

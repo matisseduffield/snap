@@ -70,9 +70,23 @@ impl Watch {
     }
 }
 
+/// Whether a click on the icon puts the popup away instead of opening it. The click already took the focus, which may have closed the
+/// popup a moment ago: that was the whole point of it. `open` is about the popup itself, `hidden` is how long ago that was hidden, in
+/// milliseconds, and `same` whether the click asks for the page that was there.
+pub fn puts_away(open: bool, hidden: u64, same: bool) -> bool {
+    (open || hidden < 300) && same
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_on_the_icon_only_closes_the_popup_itself() {
+        assert!(puts_away(true, u64::MAX, true) && puts_away(false, 120, true));
+        // The other page, long closed, or never there: a card doesn't count as open.
+        assert!(!puts_away(true, u64::MAX, false) && !puts_away(false, 120, false) && !puts_away(false, 300, true));
+    }
 
     /// The popup is open, a window called 1 is in front, and the mouse is somewhere else.
     const CALM: Sight = Sight { now: 0, open: true, front: 1, ours: false, down: false, tapped: false, beside: true };

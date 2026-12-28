@@ -11,23 +11,26 @@ use popup::{
 };
 use snap::{
     NAME, bake,
+    film::{Made, Rolling},
     icons::Icon,
     keys::{Combo, Heard, Job},
     machine::{self, Grab, Machine, PinLook},
     marks::{Box2, Cut, Mark},
     names,
     prefs::{Format, Prefs, Task},
+    scroll::Long,
     shots::{Shot, Shots},
 };
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 mod card;
 mod cover;
+mod film;
 mod parts;
 #[cfg(test)]
 mod pictures;
@@ -39,6 +42,7 @@ mod window;
 
 use card::Card;
 use cover::Cover;
+use film::Film;
 use popup_page::square;
 use parts::*;
 
@@ -51,7 +55,7 @@ const GONE: u64 = 180;
 pub enum Page { Main, Menu }
 
 /// A finished picture and where it came from.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Taken {
     pub picture: Arc<RgbaImage>,
     /// Where its corner was on the desktop.
@@ -60,6 +64,10 @@ pub struct Taken {
     pub saved: Option<PathBuf>,
     /// Something else is filling the screen, most likely a game.
     pub game: bool,
+    /// The picture is only the first of a recording, which is this many seconds and bytes.
+    pub reel: Option<(u32, u64)>,
+    /// It worked, but not quite.
+    pub note: Option<String>,
 }
 
 /// What became of a shot.
@@ -80,15 +88,25 @@ enum News {
     /// Drawn on, and still to be dealt with.
     Drawn(Taken),
     Carried(Taken, Done, bool),
+    /// The recording with that number has begun.
+    Rolls(u32, Result<Box<dyn Rolling>, String>),
+    Filmed(Result<Made, String>),
+    /// A scrolling shot is this high by now, and then it's done.
+    Scrolled(u32),
+    Tall(Result<Long, String>),
     Read(Result<String, String>),
     /// What's written on a shot that was saved.
     Found(PathBuf, String),
     Thumb(PathBuf, Option<RgbaImage>),
+    /// The files of shots that aren't there any more.
+    Gone(Vec<PathBuf>),
     /// A shot from the list, whole again, and what's wanted with it.
     Loaded(PathBuf, card::Wish, Option<RgbaImage>),
     Pressed(Job, usize, Option<Combo>),
     Folder(Option<PathBuf>),
     Said(Result<&'static str, String>),
+    /// It didn't get to the end of what it was doing.
+    Broke,
 }
 
 struct Toast { words: String, bad: bool, since: Instant }
@@ -101,9 +119,13 @@ pub struct App {
     events: mpsc::Receiver<Event>,
     tell: mpsc::Sender<News>,
     news: mpsc::Receiver<News>,
+    /// Held by everything that's saving a shot right now.
+    saving: Arc<()>,
     prefs: Prefs,
     shots: Shots,
-    thumbs: HashMap<PathBuf, Option<TextureHandle>>,
+    /// Each with when it was last wanted, counted by `wanted`.
+    thumbs: HashMap<PathBuf, (Option<TextureHandle>, u64)>,
+    wanted: u64,
     heard: HashMap<Combo, Heard>,
     /// The next key that's pressed is for this.
     asking: Option<(Job, usize)>,
@@ -116,7 +138,12 @@ pub struct App {
     entering: Option<f32>,
     panel: Option<window::Panel>,
     cover: Option<Box<Cover>>,
+    film: Option<Film>,
+    /// How many recordings there were.
+    films: u32,
     card: Option<Card>,
+    /// Cards that still want an answer, and came while something else was open. They're next.
+    held: Vec<Card>,
     /// A shot is on its way, and another key press waits for it.
     busy: Option<Instant>,
     /// The window was open before the shot, and comes back after it.
@@ -138,15 +165,21 @@ pub struct App {
     sounded: std::cell::RefCell<Vec<Sound>>,
 }
 
-/// The app's own picture, for the bar.
-fn tray_picture() -> platform::Picture {
+/// The app's own picture, for the bar. While something's being recorded it's what stops that.
+fn tray_picture(films: bool) -> platform::Picture {
     let size = platform::icon_size();
     let ctx = egui::Context::default();
     let mut picture = RgbaImage::new(size as u32, size as u32);
     let room = Rect::from_min_size(Pos2::ZERO, Vec2::splat(size as f32));
     let out = ctx.clone().run_ui(egui::RawInput { screen_rect: Some(room), ..Default::default() }, |ui| {
-        // Without its tile, and a little bigger.
-        frame_and_sun(&ui.ctx().layer_painter(egui::LayerId::background()), room.expand(size as f32 * 0.16));
+        let painter = ui.ctx().layer_painter(egui::LayerId::background());
+        if films {
+            painter.circle_filled(room.center(), room.width() * 0.46, film::HOT);
+            painter.rect_filled(room.shrink(room.width() * 0.33), room.width() * 0.06, Color32::WHITE);
+        } else {
+            // Without its tile, and a little bigger.
+            frame_and_sun(&painter, room.expand(size as f32 * 0.16));
+        }
     });
     let mut paper = bake::Paper::default();
     paper.take(out.textures_delta, out.shapes);
@@ -166,7 +199,7 @@ impl App {
         let (tell, events) = mpsc::channel();
         let mut app = Self::with(cc.egui_ctx.clone(), window, std::env::var_os("SNAP_DIR").map_or_else(platform::data_folder, PathBuf::from), machine::find(), events);
         platform::set_anchor(app.prefs.anchor);
-        platform::set_icon(tray_picture(), NAME.into());
+        platform::set_icon(tray_picture(false), NAME.into());
         let waker = cc.egui_ctx.clone();
         platform::start_shell(window, move |event| {
             let _ = tell.send(event);
@@ -199,7 +232,9 @@ impl App {
             events,
             tell,
             news,
+            saving: Arc::default(),
             thumbs: HashMap::new(),
+            wanted: 0,
             heard: HashMap::new(),
             asking: None,
             picking: false,
@@ -208,7 +243,10 @@ impl App {
             entering: None,
             panel: None,
             cover: None,
+            film: None,
+            films: 0,
             card: None,
+            held: Vec::new(),
             busy: None,
             resume: None,
             toast: None,
@@ -232,9 +270,17 @@ impl App {
 
     /// Does something on the side and sends back what came of it.
     fn aside(&self, work: impl FnOnce(&dyn Machine) -> News + Send + 'static) {
+        self.aside_with((), work);
+    }
+
+    /// Keeps `held` until the news is sent.
+    fn aside_with(&self, held: impl Send + 'static, work: impl FnOnce(&dyn Machine) -> News + Send + 'static) {
         let (machine, tell, ctx) = (self.machine.clone(), self.tell.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let _ = tell.send(work(&*machine));
+            // Whatever breaks, the next shot has to go on.
+            let news = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&*machine))).unwrap_or(News::Broke);
+            let _ = tell.send(news);
+            drop(held);
             ctx.request_repaint();
         });
     }
@@ -259,6 +305,9 @@ impl App {
         if job == Job::Unpin {
             self.machine.unpin_all();
             self.sound(Sound::Gone);
+            return;
+        }
+        if self.film_hears(job) {
             return;
         }
         // While one is being taken, the key is most likely pressed twice by accident.
@@ -297,6 +346,11 @@ impl App {
         if let Some(area) = cut.filter(|area| !area.is_empty()) {
             return self.cut_out(job, grab, Cut::Square(area), Vec::new());
         }
+        if self.open {
+            // The popup was opened meanwhile, and stays.
+            self.busy = None;
+            return;
+        }
         motion::settle(self.prefs.still);
         let (origin, size) = (grab.origin, (whole.wide(), whole.high()));
         self.cover = Some(Box::new(Cover::over(&self.ctx, grab, job, &self.prefs)));
@@ -318,14 +372,12 @@ impl App {
                 let less = |many: u32| (many * scale / 100).max(1);
                 picture = image::imageops::resize(&picture, less(picture.width()), less(picture.height()), image::imageops::FilterType::Lanczos3);
             }
-            News::Cut(job, Taken { picture: Arc::new(picture), at, app: grab.app_at(around), saved: None, game: grab.game })
+            News::Cut(job, Taken { picture: Arc::new(picture), at, app: grab.app_at(around), game: grab.game, ..Default::default() })
         });
     }
 
     fn was_cut(&mut self, job: Job, taken: Taken) {
-        if self.prefs.shot_sound {
-            self.sound(Sound::Shot);
-        }
+        self.shutter();
         if job == Job::Words {
             let (join, quiet) = (self.prefs.join, !self.prefs.to_clips);
             self.aside(move |machine| {
@@ -334,7 +386,7 @@ impl App {
                     if words.trim().is_empty() { Err("No text there".into()) } else { machine.copy_words(&words, quiet).map(|()| words) }
                 }))
             });
-        } else if self.prefs.does(Task::Draw) {
+        } else if self.prefs.does(Task::Draw) && !self.open {
             self.draw_on(taken);
         } else {
             self.carry(taken);
@@ -365,7 +417,9 @@ impl App {
             self.keep_prefs();
         }
         let at = self.now();
-        self.aside(move |machine| {
+        // Nobody waits for a question that may never be answered.
+        let held = prefs.does(Task::Save).then(|| self.saving.clone());
+        self.aside_with(held, move |machine| {
             let mut taken = taken;
             let mut done = Done::default();
             let try_it = |result: Result<(), String>, wrong: &mut Option<String>| {
@@ -415,12 +469,13 @@ impl App {
         });
     }
 
-    fn carried(&mut self, taken: Taken, done: Done, first: bool) {
+    fn carried(&mut self, mut taken: Taken, mut done: Done, first: bool) {
         let asks = self.prefs.asks();
-        if let Some(shot) = done.shot {
+        let note = taken.note.take();
+        if let Some(shot) = done.shot.take() {
             let file = shot.file.clone();
             if let Err(why) = self.shots.add(shot) {
-                self.say_bad(why);
+                done.wrong.get_or_insert(why);
             }
             if self.prefs.find_words && done.words.is_none() {
                 let picture = taken.picture.clone();
@@ -429,12 +484,12 @@ impl App {
         }
         if first {
             let hushed = taken.game && !self.prefs.card_in_games && !asks && done.wrong.is_none();
-            if (self.prefs.does(Task::Card) || asks || done.wrong.is_some()) && self.resume.is_none() && !hushed {
-                self.card = Some(Card::of(&self.ctx, taken, done.copied, done.words, asks));
-                self.lay_card();
+            // One that asks comes before the window does, or nobody would hear of the shot again.
+            if asks || (self.prefs.does(Task::Card) || done.wrong.is_some() || note.is_some()) && self.resume.is_none() && !hushed && !self.open {
+                self.lay_card(Card::of(&self.ctx, taken, done.copied, done.words, asks));
             } else {
                 self.come_back();
-                if self.panel.is_some() && done.wrong.is_none() {
+                if self.open && done.wrong.is_none() {
                     self.say(match (done.copied, taken.saved.is_some()) {
                         (true, true) => "Copied and saved",
                         (true, false) => "Copied",
@@ -443,11 +498,17 @@ impl App {
                     });
                 }
             }
-        } else if let Some(card) = &mut self.card {
-            card.taken = taken;
+        } else {
+            // By now the card may be that of another shot.
+            if let Some(card) = self.card.as_mut().filter(|card| Arc::ptr_eq(&card.taken.picture, &taken.picture)) {
+                card.taken = taken;
+            }
+            self.say("Saved");
         }
         if let Some(why) = done.wrong {
             self.say_bad(why);
+        } else if let Some(note) = note {
+            self.say(note);
         }
     }
 
@@ -462,11 +523,26 @@ impl App {
         }
     }
 
-    fn lay_card(&mut self) {
+    /// In the corner. Not while something else is open or another shot is taken: it would be on that one. Then only a card that asks
+    /// something still comes later.
+    fn lay_card(&mut self, card: Card) {
+        if self.open || self.busy.is_some() || self.cover.is_some() {
+            return self.held.extend(Some(card).filter(Card::waits));
+        }
+        self.card = Some(card);
         motion::settle(self.prefs.still);
         (self.toast, self.open, self.unseen, self.size) = (None, false, false, Vec2::ZERO);
         motion::begin(&self.ctx, opening());
         self.ctx.request_repaint();
+    }
+
+    /// Nothing's open any more, so a card that had to wait comes now.
+    fn next_card(&mut self) {
+        if let Some(card) = self.held.pop() {
+            self.lay_card(card);
+        } else {
+            self.film_again();
+        }
     }
 
     /// Escape, or it's done.
@@ -474,6 +550,7 @@ impl App {
         self.cover = None;
         self.window.hide();
         self.busy = None;
+        self.film_again();
     }
 
     fn take_news(&mut self) {
@@ -495,10 +572,17 @@ impl App {
                     self.carry(taken);
                 }
                 News::Carried(taken, done, first) => self.carried(taken, done, first),
+                News::Rolls(which, began) => self.rolls(which, began),
+                News::Filmed(made) => self.filmed(made),
+                News::Scrolled(high) => self.scrolled(high),
+                News::Tall(long) => self.tall(long),
                 News::Read(Ok(words)) => {
                     self.sound(Sound::Copy);
-                    self.card = Some(Card::words(words));
-                    self.lay_card();
+                    if self.open {
+                        self.say("Text copied");
+                    } else {
+                        self.lay_card(Card::words(words));
+                    }
                 }
                 News::Read(Err(why)) => self.tell_wrong(why),
                 News::Found(file, words) => {
@@ -507,15 +591,31 @@ impl App {
                         let _ = self.shots.keep();
                     }
                 }
+                News::Gone(files) if files.is_empty() => {}
+                News::Gone(files) => {
+                    self.drop_stills(|shot| files.contains(&shot.file));
+                    self.shots.forget(&files);
+                    let _ = self.shots.keep();
+                }
                 News::Thumb(file, picture) => {
                     let texture = picture.map(|picture| bake::texture(&self.ctx, "thumb", &picture));
-                    self.thumbs.insert(file, texture);
+                    self.wanted += 1;
+                    self.thumbs.insert(file, (texture, self.wanted));
+                    // More than can be seen at once, but not a thousand of them for good.
+                    if self.thumbs.len() > 60
+                        && let Some(oldest) = self.thumbs.iter().min_by_key(|(_, (_, wanted))| *wanted).map(|(file, _)| file.clone())
+                    {
+                        self.thumbs.remove(&oldest);
+                    }
                 }
                 News::Loaded(file, wish, Some(picture)) => {
-                    let taken = Taken { picture: Arc::new(picture), at: platform::anchor().unwrap_or_default(), app: String::new(), saved: Some(file), game: false };
+                    let app = self.shots.all.iter().find(|shot| shot.file == file).map(|shot| shot.app.clone()).unwrap_or_default();
+                    let taken = Taken { picture: Arc::new(picture), at: platform::anchor().unwrap_or_default(), app, saved: Some(file), ..Default::default() };
                     self.grant(wish, taken);
                 }
                 News::Loaded(..) => self.say_bad("That file can’t be opened"),
+                // Unless the page was left before a key was pressed.
+                News::Pressed(job, which, _) if self.asking != Some((job, which)) => {}
                 News::Pressed(job, which, key) => {
                     self.asking = None;
                     match key {
@@ -534,10 +634,20 @@ impl App {
                         self.keep_prefs();
                     }
                 }
+                News::Broke => {
+                    self.busy = None;
+                    self.film_broke();
+                    if self.asking.take().is_some() {
+                        self.hear();
+                    }
+                    let _ = self.tell.send(News::Said(Err("Something went wrong".into())));
+                }
                 News::Said(Ok(words)) => {
                     self.sound(Sound::Copy);
                     self.say(words);
                 }
+                // The card may have gone by then.
+                News::Said(Err(why)) if self.card.is_none() && self.cover.is_none() && !self.open => self.tell_wrong(why),
                 News::Said(Err(why)) => self.say_bad(why),
             }
         }
@@ -548,10 +658,11 @@ impl App {
         if self.resume.is_some() {
             self.come_back();
             self.say_bad(why);
+        } else if self.open {
+            self.say_bad(why);
         } else {
             self.sound(Sound::No);
-            self.card = Some(Card::wrong(why));
-            self.lay_card();
+            self.lay_card(Card::wrong(why));
         }
     }
 
@@ -562,7 +673,14 @@ impl App {
         use card::Wish;
         let prefs = self.prefs.clone();
         let at = self.now();
+        if taken.reel.is_some() {
+            if let Some(file) = taken.saved {
+                self.grant_film(wish, &file);
+            }
+            return;
+        }
         match wish {
+            Wish::Play | Wish::Bin => {}
             Wish::Draw => self.draw_on(taken),
             Wish::Copy => self.aside(move |machine| News::Said(machine.copy_picture(&taken.picture, !prefs.to_clips).map(|()| "Copied"))),
             Wish::Pin => {
@@ -574,32 +692,37 @@ impl App {
                 News::Said(machine.read(&taken.picture).and_then(|lines| if lines.is_empty() { Err("No text there".into()) } else { machine.copy_words(&lines.join(if prefs.join { " " } else { "\n" }), !prefs.to_clips).map(|()| "Text copied") }))
             }),
             Wish::Save => {
-                self.aside(move |machine| match save(machine, &prefs, &taken, false, at) {
+                self.aside_with(self.saving.clone(), move |machine| match save(machine, &prefs, &taken, false, at) {
                     Ok(shot) => {
                         let taken = Taken { saved: shot.as_ref().map(|shot| shot.file.clone()), ..taken };
                         News::Carried(taken, Done { shot, ..Default::default() }, false)
                     }
                     Err(why) => News::Said(Err(why)),
                 });
-                self.say("Saved");
             }
         }
     }
 
     /// The same for one from the list, which has to be opened first. What it's for matters: drawing changes what's in it.
-    fn grant_file(&self, wish: card::Wish, file: PathBuf) {
+    fn grant_shot(&mut self, wish: card::Wish, shot: &Shot) {
+        if shot.is_film() {
+            return self.grant_film(wish, &shot.file);
+        }
+        let file = shot.file.clone();
         self.aside(move |_| {
             let picture = image::open(&file).ok().map(|picture| picture.to_rgba8());
             News::Loaded(file, wish, picture)
         });
     }
 
-    /// Small pictures for the list, made on the side and only once.
+    /// Small pictures for the list, made on the side and only once while they're looked at.
     pub(crate) fn thumb(&mut self, file: &Path) -> Option<TextureHandle> {
-        if let Some(there) = self.thumbs.get(file) {
+        self.wanted += 1;
+        if let Some((there, wanted)) = self.thumbs.get_mut(file) {
+            *wanted = self.wanted;
             return there.clone();
         }
-        self.thumbs.insert(file.to_owned(), None);
+        self.thumbs.insert(file.to_owned(), (None, self.wanted));
         let file = file.to_owned();
         self.aside(move |_| {
             let small = image::open(&file).ok().map(|picture| {
@@ -613,9 +736,13 @@ impl App {
         None
     }
 
+    /// On the side, as a drive that's asleep or far away takes its time to answer.
     fn look_after_shots(&mut self) {
-        if self.shots.check(|file| file.exists()) {
-            let _ = self.shots.keep();
+        // What couldn't be opened gets another chance.
+        self.thumbs.retain(|_, (picture, _)| picture.is_some());
+        let files: Vec<PathBuf> = self.shots.all.iter().map(|shot| shot.file.clone()).collect();
+        if !files.is_empty() {
+            self.aside(move |_| News::Gone(snap::shots::gone(files, |file| file.exists())));
         }
     }
 
@@ -626,7 +753,16 @@ impl App {
             match event {
                 Event::Opened { menu } => {
                     motion::settle(self.prefs.still);
-                    self.card = None;
+                    self.make_room();
+                    if !menu && self.film.is_some() {
+                        // The icon is what stops it now.
+                        self.put_away();
+                        self.window.hide();
+                        self.leaving = false;
+                        self.end_film();
+                        self.film_again();
+                        continue;
+                    }
                     self.page = if menu { Page::Menu } else { Page::Main };
                     // If it closed with a button held down, nobody heard it being let go.
                     self.ctx.input_mut(|i| i.pointer = Default::default());
@@ -645,6 +781,11 @@ impl App {
                     if !menu {
                         match self.prefs.icon_click {
                             snap::prefs::IconClick::Popup => {}
+                            // It's on its way already, and there's nothing else to see.
+                            snap::prefs::IconClick::Area if self.busy.is_some() => {
+                                self.put_away();
+                                self.window.hide();
+                            }
                             snap::prefs::IconClick::Area => self.start(Job::Area, false),
                             snap::prefs::IconClick::Shots => self.open_window(window::Section::Shots),
                         }
@@ -657,15 +798,32 @@ impl App {
                     self.sound(Sound::Open);
                 }
                 Event::Closed => {
-                    self.card = None;
                     self.put_away();
+                    self.leaving = false;
+                    self.window.hide();
+                    self.next_card();
                 }
                 Event::Beside if self.open && self.panel.is_none() && self.cover.is_none() && self.card.is_none() => self.close(),
                 Event::Middle => self.start(Job::Area, false),
-                Event::Shown | Event::Beside | Event::Due | Event::Locked => {}
+                // Windows drops a hook that answered too late once, and right after waking up everything is late.
+                Event::Back if self.asking.is_none() => self.hear(),
+                Event::Shown | Event::Beside | Event::Due | Event::Locked | Event::Back => {}
             }
         }
         self.take_news();
+    }
+
+    /// The icon was clicked, and the popup comes in place of whatever was there. A shot that nobody has decided about isn't lost.
+    fn make_room(&mut self) {
+        self.window.stay();
+        self.resume = None;
+        self.held.extend(self.card.take().filter(Card::waits));
+        if let Some(cover) = self.cover.take() {
+            self.busy = None;
+            if let Some(taken) = cover.taken.filter(|taken| taken.saved.is_none()) {
+                self.carry(taken);
+            }
+        }
     }
 
     fn keep_prefs(&mut self) {
@@ -680,10 +838,21 @@ impl App {
 
     fn sound(&self, sound: Sound) {
         if self.prefs.sounds > 0 {
-            sound.play(self.prefs.sounds.min(100));
-            #[cfg(test)]
-            self.sounded.borrow_mut().push(sound);
+            self.play(sound, self.prefs.sounds);
         }
+    }
+
+    /// Has a switch of its own.
+    fn shutter(&self) {
+        if self.prefs.shutter {
+            self.play(Sound::Shot, self.prefs.loud);
+        }
+    }
+
+    fn play(&self, sound: Sound, loud: u8) {
+        sound.play(loud.min(100));
+        #[cfg(test)]
+        self.sounded.borrow_mut().push(sound);
     }
 
     fn say_bad(&mut self, words: impl Into<String>) {
@@ -701,11 +870,15 @@ impl App {
                 self.close();
             }
         }
+        self.watch_film(&ctx);
         if self.cover.is_some() {
             return self.draw_cover(ui);
         }
         if self.card.is_some() {
             return self.draw_card(ui);
+        }
+        if self.film.is_some() && !self.open && !self.leaving {
+            return self.draw_film(ui);
         }
         if self.panel.is_some() {
             self.draw_window(ui);
@@ -719,7 +892,8 @@ impl App {
         let left_over = if self.leaving { motion::run(&ctx, closing(), motion::QUICK).map_or(0.0, |gone| 1.0 - motion::ease(gone / motion::QUICK)) } else { 1.0 };
         if left_over == 0.0 {
             self.leaving = false;
-            return self.window.hide();
+            self.window.hide();
+            return self.next_card();
         }
         let whole = self.whole();
         let sheet = Rect::from_min_size(Pos2::ZERO, whole).shrink(ROOM);
@@ -804,8 +978,10 @@ impl App {
             if self.asking.take().is_some() {
                 self.hear();
             }
+            self.next_card();
         } else if motion::calm() || self.unseen {
             self.window.hide();
+            self.next_card();
         } else {
             // Whoever types on right away shouldn't have to wait for that.
             self.window.give_back();
@@ -838,8 +1014,21 @@ impl App {
         self.along = platform::starts_with_windows();
     }
 
+    /// Lets a shot that's being saved get to the disk, unless that takes forever.
+    fn finish(&mut self) {
+        let since = Instant::now();
+        // A long recording has more to write down.
+        let most = Duration::from_secs(if self.film.is_some() { 60 } else { 10 });
+        while Arc::strong_count(&self.saving) > 1 && since.elapsed() < most {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.take_news();
+    }
+
     fn quit(&mut self) {
         self.window.hide();
+        self.finish_film();
+        self.finish();
         platform::leave()
     }
 
@@ -865,13 +1054,29 @@ fn save(machine: &dyn Machine, prefs: &Prefs, taken: &Taken, ask: bool, at: u64)
     let base = prefs.folder.clone().unwrap_or_else(|| machine.pictures().join(NAME));
     let folder = names::folder(&base, prefs.sub, when, &taken.app);
     let name = names::name(prefs.naming, when, &taken.app, prefs.number, at ^ (u64::from(wide) << 40) ^ (u64::from(std::process::id()) << 20) ^ 0x9E37_79B9_7F4A_7C15);
-    let mut file = names::free(&folder, &name, ending, |path| path.exists());
+    let usual = || names::free(&folder, &name, ending, |path| path.exists());
+    let mut asked = None;
     if ask {
-        let Some(chosen) = machine.ask_file(&file) else { return Ok(None) };
-        file = chosen.with_extension(ending);
+        asked = machine.ask_file(&usual());
+        if asked.is_none() {
+            return Ok(None);
+        }
     }
+    // One after the other: two in the same second would find the same name free.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|broken| broken.into_inner());
+    let is = |file: &Path, all: &[&str]| file.extension().is_some_and(|now| all.iter().any(|one| now.eq_ignore_ascii_case(one)));
+    let file = match asked {
+        None => usual(),
+        Some(chosen) if is(&chosen, &[ending]) => chosen,
+        // It becomes another file than the one that Windows has asked about.
+        Some(chosen) => {
+            let name = if is(&chosen, &["png", "jpg", "jpeg"]) { chosen.file_stem() } else { chosen.file_name() }.unwrap_or_default().to_string_lossy().into_owned();
+            names::free(chosen.parent().unwrap_or(&folder), &name, ending, |path| path.exists())
+        }
+    };
     snap::disk::write(&file, &bytes)?;
-    Ok(Some(Shot { file, at, wide, high, app: taken.app.clone(), words: String::new() }))
+    Ok(Some(Shot { file, at, wide, high, app: taken.app.clone(), ..Default::default() }))
 }
 
 fn encode(picture: &RgbaImage, format: Format, quality: u8) -> Result<Vec<u8>, String> {

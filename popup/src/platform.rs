@@ -3,7 +3,7 @@
 use crate::{
     look::ROOM,
     taskbar::{self, Screen},
-    watch::{Sight, Verdict, Watch},
+    watch::{Sight, Verdict, Watch, puts_away},
 };
 use std::{
     path::{Path, PathBuf},
@@ -66,6 +66,8 @@ pub enum Event {
     Middle,
     /// Windows was locked, went to sleep, or was handed to someone else.
     Locked,
+    /// It was unlocked, woke up, or came back to this person.
+    Back,
     /// What `wake_in` asked for.
     Due,
 }
@@ -103,6 +105,8 @@ static CENTRED: AtomicBool = AtomicBool::new(false);
 static MENU: AtomicBool = AtomicBool::new(false);
 /// What's there is only a card in the corner.
 static RESTS: AtomicBool = AtomicBool::new(false);
+/// What's there is the popup itself: not a card, not the settings, and not something that covers the screen.
+static POPUP: AtomicBool = AtomicBool::new(false);
 /// Open, and not known to have had the focus yet.
 static WATCHED: Mutex<Option<Watch>> = Mutex::new(None);
 /// Started along with Windows.
@@ -116,8 +120,8 @@ static HAS_ICON: AtomicBool = AtomicBool::new(false);
 static HEARS: AtomicBool = AtomicBool::new(false);
 /// What the icon should be, and the words when pointing at it.
 static WANTED: Mutex<Option<(Picture, String)>> = Mutex::new(None);
-/// A message that's waiting to be shown.
-static MESSAGE: Mutex<Option<(Picture, String, String)>> = Mutex::new(None);
+/// Messages that are waiting to be shown, the oldest first.
+static MESSAGES: Mutex<Vec<(Picture, String, String)>> = Mutex::new(Vec::new());
 
 /// A square of red, green, blue and how solid, four bytes a dot, from the top.
 #[derive(Clone)]
@@ -222,6 +226,12 @@ unsafe extern "system" fn all_of_it(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
         },
         WM_NCCALCSIZE if w != 0 => 0,
         WM_NCPAINT | DRAW_CAPTION | DRAW_FRAME => 0,
+        // A bar can close the settings while they're minimised. The app isn't drawn then, so it couldn't say that only its window goes,
+        // and all of it would stop.
+        WM_CLOSE => unsafe {
+            Window(hwnd as isize).unminimise();
+            DefSubclassProc(hwnd, message, w, l)
+        },
         // Minus one: take note, but draw nothing.
         WM_NCACTIVATE => unsafe { DefSubclassProc(hwnd, message, w, -1) },
         _ => unsafe { DefSubclassProc(hwnd, message, w, l) },
@@ -290,7 +300,8 @@ impl Window {
 
     pub fn hide(self) {
         RESTS.store(false, Relaxed);
-        if self.visible() {
+        // Only the popup counts: a click on the icon right after a card has gone is to open it.
+        if POPUP.swap(false, Relaxed) && self.visible() {
             HIDDEN_AT.store(unsafe { GetTickCount64() }, Relaxed);
         }
         self.give_back();
@@ -330,7 +341,8 @@ impl Window {
                     break;
                 }
             }
-            if !self.visible() {
+            // Someone may be opening it just now: it's shown a moment before it's put against the bar.
+            if !self.visible() && WATCHED.lock().unwrap().is_none() {
                 self.hide();
             }
         });
@@ -399,6 +411,7 @@ impl Window {
     pub fn spread(self) {
         unsafe {
             SPREAD.store(true, Relaxed);
+            POPUP.store(false, Relaxed);
             CENTRED.store(false, Relaxed);
             self.cloak(true);
             // The taskbar only looks at what kind of window it is when it appears.
@@ -456,6 +469,7 @@ impl Window {
         let h = h + 1;
         unsafe {
             RESTS.store(false, Relaxed);
+            POPUP.store(false, Relaxed);
             SPREAD.store(false, Relaxed);
             self.round(false);
             self.cloak(true);
@@ -495,7 +509,31 @@ impl Window {
             if !shown || (now.left, now.top, now.right - now.left, now.bottom - now.top) != (x, y, size.0, size.1) {
                 SetWindowPos(self.hwnd(), HWND_TOPMOST, x, y, size.0, size.1, SWP_NOACTIVATE);
             }
+            self.lie(shown, (x, y), size);
+        }
+    }
+
+    /// The same at a place of the app's own, such as beside what's being recorded. Once it's there it may be moved, and stays where it was
+    /// put until `again`.
+    pub fn rest_at(self, at: (i32, i32), size: (i32, i32), again: bool) {
+        has_focus();
+        unsafe {
+            SPREAD.store(false, Relaxed);
+            self.round(false);
+            self.stay_out();
+            let shown = IsWindowVisible(self.hwnd()) != 0;
+            if !shown || again {
+                SetWindowPos(self.hwnd(), HWND_TOPMOST, at.0, at.1, size.0, size.1, SWP_NOACTIVATE);
+            }
+            self.lie(shown, at, size);
+        }
+    }
+
+    /// Shows what rests there, if it isn't shown yet, and leaves the focus where it is.
+    fn lie(self, shown: bool, (x, y): (i32, i32), size: (i32, i32)) {
+        unsafe {
             RESTS.store(true, Relaxed);
+            POPUP.store(false, Relaxed);
             // It may be clicked later, and be in front from then on.
             self.note_front();
             if !shown {
@@ -505,6 +543,19 @@ impl Window {
                 self.stay_out();
                 SetWindowPos(self.hwnd(), HWND_TOPMOST, x, y, size.0, size.1, SWP_NOACTIVATE);
             }
+        }
+    }
+
+    /// For when the app takes up `Event::Opened`, in an app whose window is a card or a cover as well. What it did with the window right
+    /// before that was still about those, and may have hidden the popup again or moved it to a corner.
+    pub fn stay(self) {
+        if SPREAD.load(Relaxed) {
+            return;
+        }
+        let taken = RESTS.swap(false, Relaxed);
+        if !POPUP.swap(true, Relaxed) || taken || !self.visible() {
+            watch();
+            self.show();
         }
     }
 
@@ -518,6 +569,8 @@ impl Window {
         self.cloak(true);
         self.stay_out();
         self.see_through();
+        // The settings may have been minimised when the keys were pressed.
+        self.unminimise();
         unsafe { ShowWindow(self.hwnd(), SW_SHOW) };
         self.place(None);
         self.front();
@@ -579,6 +632,7 @@ fn sight(window: Window) -> Sight {
 
 /// The popup is about to open. `Event::Beside` comes if it should go before it has had the focus.
 pub fn watch() {
+    POPUP.store(true, Relaxed);
     *WATCHED.lock().unwrap() = Some(Watch::new(unsafe { GetTickCount64() }, PATIENCE));
     later(WATCH, LOOK);
 }
@@ -611,17 +665,18 @@ fn clicked(shell: &Shell, menu: bool) {
         return;
     }
     unsafe {
-        // The click already took the focus, which closed the popup: that was the whole point of it.
-        if RESTS.swap(false, Relaxed) {
-            ShowWindow(window.hwnd(), SW_HIDE);
-            HIDDEN_AT.store(0, Relaxed);
-        }
-        let just_closed = GetTickCount64().saturating_sub(HIDDEN_AT.load(Relaxed)) < 300;
-        if (window.visible() || just_closed) && MENU.load(Relaxed) == menu {
+        let (popup, there) = (POPUP.load(Relaxed), window.visible());
+        let hidden = GetTickCount64().saturating_sub(HIDDEN_AT.load(Relaxed));
+        if puts_away(popup && there, hidden, MENU.load(Relaxed) == menu) {
             window.hide();
             // It may never have had the focus, and then nothing else would say so.
             (shell.tell)(Event::Closed);
             return;
+        }
+        if !popup && there {
+            // A card, or something that covers the screen, makes room for it.
+            RESTS.store(false, Relaxed);
+            ShowWindow(window.hwnd(), SW_HIDE);
         }
         let mut at = POINT { x: 0, y: 0 };
         if GetCursorPos(&mut at) != 0 {
@@ -638,8 +693,9 @@ fn open(shell: &Shell, menu: bool) {
     }
     MENU.store(menu, Relaxed);
     watch();
-    (shell.tell)(Event::Opened { menu });
+    // First there, then said: an app that hides it right away would otherwise see it come up after that.
     shell.window.show();
+    (shell.tell)(Event::Opened { menu });
 }
 
 /// The whole screen with the pointer on it: left, top, width and height.
@@ -741,7 +797,7 @@ pub fn set_icon(picture: Picture, words: String) {
 
 /// One quiet message from Windows, without a sound, which waits while it's asked not to disturb.
 pub fn notify(picture: Picture, title: String, text: String) {
-    *MESSAGE.lock().unwrap() = Some((picture, title, text));
+    MESSAGES.lock().unwrap().push((picture, title, text));
     if !tray_window().is_null() {
         unsafe { PostMessageW(tray_window(), ICON, 0, 0) };
     }
@@ -773,20 +829,23 @@ fn tray_icon(hwnd: HWND, message: NOTIFY_ICON_MESSAGE) -> bool {
     }
 }
 
-fn message(hwnd: HWND) {
+/// Shows all that waited: two can come in a row, before there was time for the first.
+fn messages(hwnd: HWND) {
     if !HAS_ICON.load(Relaxed) {
         return;
     }
-    let Some((picture, title, text)) = MESSAGE.lock().unwrap().take() else { return };
-    let mut entry = entry(hwnd);
-    entry.uFlags = NIF_INFO;
-    entry.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
-    entry.hBalloonIcon = handle(&picture);
-    fill(&mut entry.szInfoTitle, &title);
-    fill(&mut entry.szInfo, &text);
-    unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &entry);
-        DestroyIcon(entry.hBalloonIcon);
+    let waiting = std::mem::take(&mut *MESSAGES.lock().unwrap());
+    for (picture, title, text) in waiting {
+        let mut entry = entry(hwnd);
+        entry.uFlags = NIF_INFO;
+        entry.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME;
+        entry.hBalloonIcon = handle(&picture);
+        fill(&mut entry.szInfoTitle, &title);
+        fill(&mut entry.szInfo, &text);
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &entry);
+            DestroyIcon(entry.hBalloonIcon);
+        }
     }
 }
 
@@ -803,7 +862,7 @@ fn settle(hwnd: HWND) {
             SetTimer(hwnd, RETRY, 5000, None);
         }
     }
-    message(hwnd);
+    messages(hwnd);
 }
 
 /// Puts the icon there again, even if it was there already. A bar that replaces Windows' own may start later than this does,
@@ -890,9 +949,12 @@ unsafe extern "system" fn tray_proc(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
             (shell.tell)(Event::Due);
         }
         WM_WTSSESSION_CHANGE if matches!(w as u32, WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT) => (shell.tell)(Event::Locked),
+        WM_WTSSESSION_CHANGE if matches!(w as u32, WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT) => (shell.tell)(Event::Back),
         WM_POWERBROADCAST => {
-            if w as u32 == PBT_APMSUSPEND {
-                (shell.tell)(Event::Locked);
+            match w as u32 {
+                PBT_APMSUSPEND => (shell.tell)(Event::Locked),
+                PBT_APMRESUMEAUTOMATIC => (shell.tell)(Event::Back),
+                _ => {}
             }
             return 1;
         }
@@ -1049,5 +1111,40 @@ mod tests {
         });
         assert!(first_instance(false));
         stopping.join().unwrap();
+    }
+
+    #[test]
+    fn two_messages_in_a_row_both_wait_their_turn() {
+        for title in ["one", "two"] {
+            notify(Picture { size: 1, dots: vec![0; 4] }, title.into(), String::new());
+        }
+        assert_eq!(MESSAGES.lock().unwrap().iter().map(|(_, title, _)| title.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_minimised_window_is_there_again_when_the_app_hears_it_should_close() {
+        static MINIMISED: AtomicIsize = AtomicIsize::new(-1);
+        unsafe extern "system" fn app(hwnd: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if message == WM_CLOSE {
+                MINIMISED.store(unsafe { IsIconic(hwnd) } as isize, Relaxed);
+                return 0;
+            }
+            unsafe { DefWindowProcW(hwnd, message, w, l) }
+        }
+        unsafe {
+            let class = wide(&format!("Popup test of closing {}", std::process::id()));
+            let mut kind: WNDCLASSW = std::mem::zeroed();
+            kind.lpfnWndProc = Some(app);
+            kind.lpszClassName = class.as_ptr();
+            RegisterClassW(&kind);
+            let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, class.as_ptr(), ptr::null(), WS_POPUP, 10, 10, 50, 50, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null());
+            SetWindowSubclass(hwnd, Some(all_of_it), 1, 0);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            ShowWindow(hwnd, SW_MINIMIZE);
+            assert_ne!(IsIconic(hwnd), 0);
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
+            DestroyWindow(hwnd);
+        }
+        assert_eq!(MINIMISED.load(Relaxed), 0);
     }
 }

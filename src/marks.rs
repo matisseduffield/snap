@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 /// In the order of the bar, which is ShareX's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Tool { Area, AreaEllipse, AreaFree, Select, Square, Ellipse, Pen, Line, Arrow, Text, Balloon, Step, Magnify, Spot, Eraser, Blur, Pixels, Marker }
+pub enum Tool { Area, AreaEllipse, AreaFree, Select, Square, Ellipse, Pen, Line, Arrow, Text, Balloon, Step, Magnify, Spot, Eraser, Blur, Pixels, Marker, Crop }
 
 impl Tool {
     pub const AREAS: [Self; 3] = [Self::Area, Self::AreaEllipse, Self::AreaFree];
@@ -15,6 +15,10 @@ impl Tool {
 
     pub fn is_area(self) -> bool {
         Self::AREAS.contains(&self)
+    }
+
+    pub fn draws(self) -> bool {
+        Self::DRAWS.contains(&self)
     }
 
     pub fn name(self) -> &'static str {
@@ -37,6 +41,7 @@ impl Tool {
             Self::Blur => "Blur",
             Self::Pixels => "Pixelate",
             Self::Marker => "Highlighter",
+            Self::Crop => "Crop",
         }
     }
 
@@ -58,6 +63,7 @@ impl Tool {
             Self::Blur => 'B',
             Self::Pixels => 'P',
             Self::Marker => 'H',
+            Self::Crop => 'C',
             _ => return None,
         })
     }
@@ -143,7 +149,7 @@ impl Style {
             Tool::Spot => &[30.0, 45.0, 60.0, 75.0],
             Tool::Blur => &[6.0, 14.0, 24.0, 40.0],
             Tool::Pixels => &[6.0, 12.0, 20.0, 32.0],
-            Tool::Eraser | Tool::Marker | Tool::Select | Tool::Area | Tool::AreaEllipse | Tool::AreaFree => &[],
+            Tool::Eraser | Tool::Marker | Tool::Select | Tool::Area | Tool::AreaEllipse | Tool::AreaFree | Tool::Crop => &[],
             _ => &[2.0, 4.0, 6.0, 9.0, 14.0],
         }
     }
@@ -362,8 +368,8 @@ mod tests {
 
     #[test]
     fn no_two_tools_share_a_letter() {
-        let letters: Vec<char> = Tool::DRAWS.iter().filter_map(|tool| tool.letter()).collect();
+        let letters: Vec<char> = Tool::DRAWS.iter().chain(&[Tool::Crop]).filter_map(|tool| tool.letter()).collect();
         let different: std::collections::HashSet<_> = letters.iter().collect();
-        assert_eq!((letters.len(), different.len()), (Tool::DRAWS.len(), Tool::DRAWS.len()));
+        assert_eq!((letters.len(), different.len()), (Tool::DRAWS.len() + 1, Tool::DRAWS.len() + 1));
     }
 }

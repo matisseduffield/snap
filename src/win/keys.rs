@@ -2,7 +2,10 @@
 //! Print Screen is always taken that way: Windows says yes to it, and then gives it to its own Snipping Tool all the same.
 
 use super::*;
-use std::cell::RefCell;
+use std::{
+    cell::RefCell,
+    sync::atomic::{AtomicU32, Ordering::SeqCst},
+};
 
 /// How it's held while a key goes down.
 fn holding(key: u16) -> Combo {
@@ -15,8 +18,7 @@ fn only_held(key: u16) -> bool {
 
 /// What the hook on this thread looks out for.
 enum Wanted {
-    /// These, by their place in the list. The second is the key that's down, so that it only counts once.
-    Some(Vec<(usize, Combo)>, Option<u16>),
+    Some(Listener),
     /// Any, once.
     Any(Option<Option<Combo>>),
 }
@@ -30,19 +32,18 @@ const PRESSED: u32 = WM_APP + 1;
 /// Runs whenever a key is pressed anywhere, so it does next to nothing. It looks for a few keys and keeps none.
 unsafe extern "system" fn hook(code: i32, what: WPARAM, about: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
-        let key = unsafe { (*(about as *const KBDLLHOOKSTRUCT)).vkCode } as u16;
+        let (key, at) = unsafe { ((*(about as *const KBDLLHOOKSTRUCT)).vkCode as u16, (*(about as *const KBDLLHOOKSTRUCT)).time) };
         let down = matches!(what as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
         let ours = WANTED.with_borrow_mut(|wanted| match wanted {
-            Wanted::Some(all, pressed) => {
+            Wanted::Some(listener) => {
                 if !down {
-                    // Its end belongs to whoever got its beginning.
-                    return *pressed == Some(key) && pressed.take().is_some();
+                    return listener.released(key);
                 }
-                let Some((at, _)) = all.iter().find(|(_, combo)| combo.key == key && *combo == holding(key)) else { return false };
-                if pressed.replace(key) != Some(key) {
-                    unsafe { PostThreadMessageW(GetCurrentThreadId(), PRESSED, *at, 0) };
+                let (job, ours) = listener.pressed(key, at, || holding(key));
+                if let Some(job) = job {
+                    unsafe { PostThreadMessageW(GetCurrentThreadId(), PRESSED, job, 0) };
                 }
-                true
+                ours
             }
             Wanted::Any(found) => {
                 if only_held(key) || !down {
@@ -62,6 +63,14 @@ unsafe extern "system" fn hook(code: i32, what: WPARAM, about: LPARAM) -> LRESUL
     unsafe { CallNextHookEx(null_mut(), code, what, about) }
 }
 
+/// Alt or Win was held, and nobody else saw the key that came with it. Let go now, it would open a menu in the window in front, or
+/// Start. A key that means nothing in between keeps it from that.
+fn cover_up() {
+    const NOTHING: u16 = 0xE8;
+    let press = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: NOTHING, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+    unsafe { SendInput(2, [press(0), press(KEYEVENTF_KEYUP)].as_ptr(), size_of::<INPUT>() as i32) };
+}
+
 fn hooked() -> HHOOK {
     unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), GetModuleHandleW(null()), 0) }
 }
@@ -76,17 +85,18 @@ pub fn listen(all: &[(Job, Combo)], before_others: bool, tell: &dyn Fn(Job), ans
         let mut others = Vec::new();
         for (at, (job, combo)) in all.iter().enumerate() {
             let with = [(combo.ctrl, MOD_CONTROL), (combo.shift, MOD_SHIFT), (combo.alt, MOD_ALT), (combo.win, MOD_WIN)].into_iter().filter(|(on, _)| *on).fold(MOD_NOREPEAT, |all, (_, key)| all | key);
-            if !(before_others && combo.key == VK_SNAPSHOT) && RegisterHotKey(null_mut(), at as i32 + 1, with, combo.key.into()) != 0 {
-                heard.push((*job, Heard::Ours));
-            } else {
+            let ours = RegisterHotKey(null_mut(), at as i32 + 1, with, combo.key.into()) != 0;
+            // Print Screen both ways: over a window of an administrator Windows only gives it to whoever asked. Where the hook gets it
+            // first, nothing comes of the other.
+            if !ours || before_others && combo.key == VK_SNAPSHOT {
                 others.push((at, *combo));
-                heard.push((*job, Heard::Taken));
             }
+            heard.push((*job, if ours { Heard::Ours } else { Heard::Taken }));
         }
         let mut hook = null_mut();
         if before_others && !others.is_empty() {
             let theirs: Vec<usize> = others.iter().map(|(at, _)| *at).collect();
-            WANTED.set(Wanted::Some(others, None));
+            WANTED.set(Wanted::Some(Listener::new(others)));
             hook = hooked();
             if !hook.is_null() {
                 theirs.into_iter().for_each(|at| heard[at].1 = if all[at].1.key == VK_SNAPSHOT { Heard::Ours } else { Heard::Before });
@@ -96,7 +106,12 @@ pub fn listen(all: &[(Job, Combo)], before_others: bool, tell: &dyn Fn(Job), ans
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
             let at = match message.message {
                 WM_HOTKEY => message.wParam.wrapping_sub(1),
-                PRESSED => message.wParam,
+                PRESSED => {
+                    if all.get(message.wParam).is_some_and(|(_, combo)| combo.alt || combo.win) {
+                        cover_up();
+                    }
+                    message.wParam
+                }
                 _ => continue,
             };
             if let Some((job, _)) = all.get(at) {
@@ -112,20 +127,34 @@ pub fn listen(all: &[(Job, Combo)], before_others: bool, tell: &dyn Fn(Job), ans
     }
 }
 
+/// The thread that waits for the next key, if there's one.
+static ASKING: AtomicU32 = AtomicU32::new(0);
+
+/// Nobody wants to know the next key any more, so whoever is in front gets it.
+pub fn stop_asking() {
+    let id = ASKING.swap(0, SeqCst);
+    if id != 0 {
+        unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+    }
+}
+
 /// The next key anyone presses, which nobody else gets. None for Escape, or after a while.
 pub fn next() -> Option<Combo> {
     const LONG: u32 = 10_000;
     unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        PeekMessageW(&mut message, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+        ASKING.store(GetCurrentThreadId(), SeqCst);
         WANTED.set(Wanted::Any(None));
         let hook = hooked();
         if hook.is_null() {
             return None;
         }
         let timer = SetTimer(null_mut(), 0, LONG, None);
-        let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 && !matches!(message.message, PRESSED | WM_TIMER) {}
         KillTimer(null_mut(), timer);
         UnhookWindowsHookEx(hook);
+        let _ = ASKING.compare_exchange(GetCurrentThreadId(), 0, SeqCst, SeqCst);
         WANTED.with_borrow(|wanted| if let Wanted::Any(found) = wanted { found.flatten() } else { None })
     }
 }

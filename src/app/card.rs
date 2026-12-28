@@ -10,7 +10,7 @@ const TILES: f32 = 72.0;
 
 /// What's wanted with a shot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Wish { Draw, Copy, Pin, Words, Save }
+pub enum Wish { Draw, Copy, Pin, Words, Save, Play, Bin }
 
 impl Wish {
     pub fn look(self) -> (Icon, Color32, &'static str) {
@@ -20,6 +20,8 @@ impl Wish {
             Self::Pin => (Icon::Pin, PINK, "Pin"),
             Self::Words => (Icon::Words, ORANGE, "Copy text"),
             Self::Save => (Icon::Save, LEAF, "Save"),
+            Self::Play => (Icon::Play, BLUE, "Play"),
+            Self::Bin => (Icon::Trash, RED, "To the Recycle Bin"),
         }
     }
 }
@@ -63,8 +65,7 @@ impl Card {
     }
 
     fn plain(what: What) -> Self {
-        let taken = Taken { picture: Arc::default(), at: (0, 0), app: String::new(), saved: None, game: false };
-        Self { taken, what, done: Vec::new(), asks: false, until: None, frames: 0 }
+        Self { taken: Taken::default(), what, done: Vec::new(), asks: false, until: None, frames: 0 }
     }
 
     pub fn words(words: String) -> Self {
@@ -77,6 +78,11 @@ impl Card {
 
     pub fn wrong(why: String) -> Self {
         Self::plain(What::Wrong(why))
+    }
+
+    /// Whether it still asks what should happen.
+    pub fn waits(&self) -> bool {
+        self.asks
     }
 
     /// Without the room for its shadow.
@@ -187,7 +193,7 @@ impl App {
         }
         self.card = Some(card);
         match click {
-            Some(CardClick::Draw) => wish = Some(Wish::Draw),
+            Some(CardClick::Draw) => wish = Some(if taken.reel.is_some() { Wish::Play } else { Wish::Draw }),
             Some(CardClick::Copy) => wish = Some(Wish::Copy),
             Some(way @ (CardClick::Open | CardClick::Folder)) => match &taken.saved {
                 Some(file) => {
@@ -206,6 +212,10 @@ impl App {
             }
             self.sound(Sound::Tick);
             self.grant(wish, taken);
+            // It's elsewhere now.
+            if matches!(wish, Wish::Play | Wish::Bin) {
+                self.put_card_away();
+            }
         }
     }
 
@@ -231,6 +241,10 @@ impl App {
         if answer.hovered() && self.prefs.card_click != CardClick::Nothing {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
+        if let Some((long, bytes)) = card.taken.reel {
+            play_sign(painter, frame.center(), 22.0, near(ctx, &answer));
+            time_chip(painter, frame.right_bottom() - vec2(8.0, 8.0), &format!("{}  ·  {}", snap::shots::time(long.into()), snap::shots::weight(bytes)));
+        }
         if !card.done.is_empty() {
             let words = card.done.join(", ");
             let galley = painter.layout_no_wrap(words, bold(12.0), Color32::WHITE);
@@ -251,9 +265,9 @@ impl App {
                 }
             }
         } else {
-            let all = [Wish::Draw, Wish::Copy, Wish::Words, Wish::Pin, Wish::Save];
+            let all: &[Wish] = if card.taken.reel.is_some() { &[Wish::Play, Wish::Copy, Wish::Save, Wish::Bin] } else { &[Wish::Draw, Wish::Copy, Wish::Words, Wish::Pin, Wish::Save] };
             let wide = frame.width() / all.len() as f32;
-            for (at, which) in all.into_iter().enumerate() {
+            for (at, which) in all.iter().copied().enumerate() {
                 let (mut icon, _, mut words) = which.look();
                 if which == Wish::Save && card.taken.saved.is_some() {
                     (icon, words) = (Icon::Folder, "Show in folder");
@@ -271,8 +285,10 @@ impl App {
         (wish, answer.clicked().then_some(self.prefs.card_click))
     }
 
-    fn put_card_away(&mut self) {
+    pub(super) fn put_card_away(&mut self) {
         (self.card, self.toast) = (None, None);
         self.window.hide();
+        self.come_back();
+        self.next_card();
     }
 }

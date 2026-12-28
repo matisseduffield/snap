@@ -1,8 +1,9 @@
 //! The real PC: its screens and windows, the clipboard, keys that work everywhere, and reading what's on a picture.
 
 use crate::{
-    keys::{Combo, Heard, Job},
-    machine::{Grab, Machine, Pane, PinLook, secret_parts},
+    film::{Rolling, Wanted},
+    keys::{Combo, Heard, Job, Listener},
+    machine::{Grab, Machine, Pane, PinLook, is_secret, most_zoom, secret_parts},
     marks::Box2,
     names::When,
 };
@@ -30,8 +31,14 @@ use windows_sys::Win32::{
     UI::{Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
+mod edge;
+mod film;
 mod keys;
 mod pins;
+mod scroll;
+
+#[doc(hidden)]
+pub use film::mp4_sink;
 
 pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -166,6 +173,14 @@ fn app(window: HWND) -> String {
     }
 }
 
+fn is_own(window: HWND) -> bool {
+    let mut whose = 0;
+    unsafe {
+        GetWindowThreadProcessId(window, &mut whose);
+        whose == GetCurrentProcessId()
+    }
+}
+
 fn is_desktop(window: HWND) -> bool {
     matches!(class(window).as_str(), "Progman" | "WorkerW")
 }
@@ -222,14 +237,67 @@ fn panes(screens: &[Box2]) -> Vec<Pane> {
     looking.all
 }
 
+/// Whether what's behind it may be seen through it.
+fn see_through(window: HWND) -> bool {
+    unsafe {
+        let how = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+        let (mut key, mut solid, mut which) = (0, 0u8, 0);
+        let mut whole = || GetLayeredWindowAttributes(window, &mut key, &mut solid, &mut which) != 0 && which == LWA_ALPHA && solid == 255;
+        how & WS_EX_TRANSPARENT != 0 || how & WS_EX_LAYERED != 0 && !whole()
+    }
+}
+
+/// Where Stash and Swap can be seen right now. Only what surely covers them counts as being in front of them.
+fn secrets(screens: &[Box2]) -> Vec<Box2> {
+    struct Looking<'a> { all: Vec<Pane>, screens: &'a [Box2], front: HWND }
+    unsafe extern "system" fn one(window: HWND, all: LPARAM) -> i32 {
+        let looking = unsafe { &mut *(all as *mut Looking) };
+        let mut cloaked = 0u32;
+        unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), 4) };
+        if unsafe { IsWindowVisible(window) == 0 || IsIconic(window) != 0 } || cloaked != 0 || is_own(window) {
+            return 1;
+        }
+        let Some(area) = frame(window) else { return 1 };
+        let app = app(window);
+        // Some taskbars and overlays lie over a whole screen, and nearly all of them is clear.
+        let how = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+        let sheet = window != looking.front && how & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP) != 0 && looking.screens.iter().any(|screen| area.meet(*screen) == *screen);
+        if is_secret(&app) || !sheet && !see_through(window) {
+            looking.all.push(Pane { area, app, ..Default::default() });
+        }
+        1
+    }
+    let mut looking = Looking { all: Vec::new(), screens, front: unsafe { GetForegroundWindow() } };
+    unsafe { EnumWindows(Some(one), &raw mut looking as LPARAM) };
+    secret_parts(&looking.all)
+}
+
+/// Paints over these parts of the desktop on a picture of this much of it.
+fn hide(picture: &mut RgbaImage, of: Box2, parts: &[Box2]) {
+    for part in parts {
+        let part = part.meet(of).moved(-of.left, -of.top);
+        for y in part.top..part.bottom {
+            for x in part.left..part.right {
+                picture.put_pixel(x as u32, y as u32, image::Rgba([0x20, 0x23, 0x25, 255]));
+            }
+        }
+    }
+}
+
 fn grab(pointer: bool, hide_secrets: bool) -> Result<Grab, String> {
     let all = screens();
     let first = *all.first().ok_or("There’s no screen")?;
     let whole = all.iter().fold(first, |a, b| Box2::new(a.left.min(b.left), a.top.min(b.top), a.right.max(b.right), a.bottom.max(b.bottom)));
-    let front = unsafe { GetForegroundWindow() };
+    // A pin or the popup isn't what anyone means by the window in front.
+    let front = Some(unsafe { GetForegroundWindow() }).filter(|front| !is_own(*front)).unwrap_or(null_mut());
     // Asked before the picture is taken, as a window may move in between either way and this is the slower one.
     let mut panes = panes(&all);
+    // Before and after, as one may open or move right then.
+    let mut hidden = if hide_secrets { secrets(&all) } else { Vec::new() };
     let mut bytes = dots(whole, pointer).ok_or("Windows wouldn’t let that be shot")?;
+    if hide_secrets {
+        hidden.extend(secrets(&all));
+    }
     let mut at = POINT { x: 0, y: 0 };
     unsafe { GetCursorPos(&mut at) };
     let fills = (!front.is_null() && !is_desktop(front)).then(|| frame(front)).flatten();
@@ -245,17 +313,7 @@ fn grab(pointer: bool, hide_secrets: bool) -> Result<Grab, String> {
         dot[3] = 255;
     }
     let mut picture = RgbaImage::from_raw(whole.wide() as u32, whole.high() as u32, bytes).ok_or("Windows gave half a picture")?;
-    let size = move_it(whole);
-    if hide_secrets {
-        for part in secret_parts(&panes) {
-            let part = part.meet(size);
-            for y in part.top..part.bottom {
-                for x in part.left..part.right {
-                    picture.put_pixel(x as u32, y as u32, image::Rgba([0x20, 0x23, 0x25, 255]));
-                }
-            }
-        }
-    }
+    hide(&mut picture, whole, &hidden);
     let front = fills.map(move_it);
     Ok(Grab { picture, origin: (whole.left, whole.top), screens: all.into_iter().map(move_it).collect(), panes, front, pointer: (at.x - whole.left, at.y - whole.top), game })
 }
@@ -335,6 +393,18 @@ pub(crate) fn copy_picture(picture: &RgbaImage, quiet: bool) -> Result<(), Strin
 }
 
 /// What tells programs that watch the clipboard to leave this one alone.
+/// The file as Explorer copies it: where it is, after a head that says how that's written.
+fn copy_file(file: &Path, quiet: bool) -> Result<(), String> {
+    const CF_HDROP: u32 = 15;
+    let mut list: Vec<u8> = [20u32, 0, 0, 0, 1].into_iter().flat_map(u32::to_le_bytes).collect();
+    list.extend(file.as_os_str().encode_wide().chain([0, 0]).flat_map(u16::to_le_bytes));
+    let mut all = vec![(CF_HDROP, list)];
+    if quiet {
+        all.extend(hush());
+    }
+    put(&all)
+}
+
 fn hush() -> [(u32, Vec<u8>); 2] {
     ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory"].map(|name| (format(name), vec![0; 4]))
 }
@@ -525,6 +595,7 @@ impl Machine for Pc {
     }
 
     fn hear(&self, all: Vec<(Job, Combo)>, before_others: bool, tell: Arc<dyn Fn(Job) + Send + Sync>) -> Vec<(Job, Heard)> {
+        keys::stop_asking();
         let mut hearing = self.hearing.lock().unwrap();
         if let Some((id, thread)) = hearing.take() {
             unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
@@ -544,8 +615,34 @@ impl Machine for Pc {
         std::thread::spawn(keys::next).join().ok().flatten()
     }
 
+    fn copy_file(&self, file: &Path, quiet: bool) -> Result<(), String> {
+        copy_file(file, quiet)
+    }
+
+    fn edge(&self, around: Option<(Box2, [u8; 3])>) {
+        edge::set(around);
+    }
+
+    fn film(&self, wanted: Wanted) -> Result<Box<dyn Rolling>, String> {
+        film::start(wanted)
+    }
+
+    fn dots(&self, area: Box2, hide_secrets: bool) -> Result<RgbaImage, String> {
+        scroll::dots(area, hide_secrets)
+    }
+
+    fn wheel(&self, at: (i32, i32), notches: i32) {
+        scroll::wheel(at, notches);
+    }
+
     fn move_pointer(&self, x: i32, y: i32) {
         unsafe { SetCursorPos(x, y) };
+    }
+
+    fn pointer(&self) -> (i32, i32) {
+        let mut at = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut at) };
+        (at.x, at.y)
     }
 }
 

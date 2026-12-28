@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Event { Opened { menu: bool }, Shown, Closed, Beside, Middle, Locked, Due }
+pub enum Event { Opened { menu: bool }, Shown, Closed, Beside, Middle, Locked, Back, Due }
 
 #[derive(Clone)]
 pub struct Picture { pub size: usize, pub dots: Vec<u8> }
@@ -14,6 +14,7 @@ pub struct Window;
 impl Window {
     pub fn of(_: &eframe::CreationContext<'_>) -> Self { Self }
     pub fn hide(self) {}
+    pub fn stay(self) {}
     pub fn hide_once_drawn(self) {}
     pub fn spread(self) {}
     pub fn gather(self) {}
@@ -22,6 +23,8 @@ impl Window {
     pub fn uncover(self) {}
     pub fn give_back(self) {}
     pub fn rest(self, _: (i32, i32), _: bool, _: bool) {}
+    pub fn rest_at(self, _: (i32, i32), _: (i32, i32), _: bool) {}
+    pub fn hide_from_capture(self, _: bool) -> bool { true }
     pub fn place(self, _: Option<(i32, i32)>) {}
 }
 

@@ -351,3 +351,19 @@ pub fn slider(ui: &egui::Ui, rect: Rect, id: Id, says: &str, now: u8) -> (u8, bo
     focused(painter, rect, 8.0, &answer);
     (to, let_go)
 }
+
+/// What's behind it can be played.
+pub fn play_sign(painter: &Painter, middle: Pos2, radius: f32, lit: f32) {
+    painter.circle_filled(middle, radius, Color32::from_black_alpha(150).lerp_to_gamma(BLUE, lit));
+    let by = radius * 0.4;
+    let points = [vec2(-0.7, -1.0), vec2(1.05, 0.0), vec2(-0.7, 1.0)].map(|at| middle + at * by);
+    painter.add(egui::Shape::convex_polygon(points.to_vec(), Color32::WHITE, Stroke::new(radius * 0.1, Color32::WHITE)));
+}
+
+/// How long a recording is, on its picture. `end` is its corner at the bottom right.
+pub fn time_chip(painter: &Painter, end: Pos2, words: &str) {
+    let galley = painter.layout_no_wrap(words.to_owned(), bold(12.0), Color32::WHITE);
+    let chip = Rect::from_min_max(end - galley.size() - vec2(18.0, 9.0), end);
+    painter.rect_filled(chip, round(12.0), Color32::from_black_alpha(178));
+    painter.galley(chip.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}

@@ -155,7 +155,7 @@ fn beyond(at: i32, size: i32) -> f32 {
 fn paint(window: HWND, pin: &Pin, at: Option<(i32, i32)>) {
     let (wide, high) = pin.picture.dimensions();
     let scale = if pin.small { (SMALL / wide.max(high) as f32).min(1.0) } else { pin.scale };
-    let less = |many: u32| ((many as f32 * scale).round() as u32).clamp(8, 12_000);
+    let less = |many: u32| ((many as f32 * scale).round() as u32).max(8);
     let scaled;
     let picture = if scale == 1.0 {
         &pin.picture
@@ -226,10 +226,19 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
                 if w & 8 != 0 {
                     change(&|pin| pin.solid = if more { (pin.solid + 10).min(100) } else { pin.solid.saturating_sub(10).max(10) });
                 } else {
-                    change(&|pin| (pin.small, pin.scale) = (false, (pin.scale + if more { step } else { -step }).clamp(0.1, 5.0)));
+                    change(&|pin| (pin.small, pin.scale) = (false, (pin.scale + if more { step } else { -step }).clamp(0.1, most_zoom(pin.picture.dimensions()))));
                 }
             }
             WM_TIMER if w == FADING => fade(window),
+            // One that came while this was being dragged wasn't heard.
+            WM_EXITSIZEMOVE => _ = PostThreadMessageW(GetCurrentThreadId(), ADD, 0, 0),
+            // Its screen may be gone, and then nobody could reach it any more.
+            WM_DISPLAYCHANGE if MonitorFromWindow(window, MONITOR_DEFAULTTONULL).is_null() => {
+                let mut info: MONITORINFO = std::mem::zeroed();
+                info.cbSize = size_of::<MONITORINFO>() as u32;
+                GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info);
+                SetWindowPos(window, null_mut(), info.rcWork.left, info.rcWork.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
             WM_RBUTTONUP => go(window),
             WM_KEYDOWN if w == usize::from(VK_ESCAPE) => go(window),
             WM_KEYDOWN if w == usize::from(b'C') && held(VK_CONTROL) => {

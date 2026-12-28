@@ -5,9 +5,12 @@ use super::*;
 use bake::{Patch, View};
 use egui::{CornerRadius, CursorIcon, Modifiers, StrokeKind};
 use snap::{
+    crop::{Frame, Shape},
     marks::{Ink, NOTHING, Style, Tool, ink, steady},
     prefs::{Code, HELP_ALWAYS},
 };
+
+mod crop;
 
 // The sizes and colours of ShareX 22.5, measured on the screen: every button is where the hand expects it.
 const CELL: f32 = 44.0;
@@ -47,7 +50,12 @@ enum Drag {
     /// A mark is moved, or one of its ends.
     Move(usize, Pos2, Option<(i32, i32)>),
     Bar(Vec2),
+    /// The frame of a crop as it was, and which part of it is pulled. None draws a new one.
+    Crop(Pos2, Box2, Option<(i32, i32)>),
 }
+
+/// What undo goes back to.
+struct Step { marks: Vec<Mark>, crop: Box2 }
 
 pub struct Cover {
     job: Job,
@@ -60,8 +68,12 @@ pub struct Cover {
     before: Tool,
     marks: Vec<Mark>,
     patches: Vec<Option<Patch>>,
-    past: Vec<Vec<Mark>>,
-    future: Vec<Vec<Mark>>,
+    /// What's kept of the picture.
+    crop: Box2,
+    /// What would be, while that's being chosen.
+    frame: Option<Frame>,
+    past: Vec<Step>,
+    future: Vec<Step>,
     drag: Option<Drag>,
     /// Dragged out, and waiting for Enter.
     pending: Option<Cut>,
@@ -86,6 +98,8 @@ impl Cover {
             job,
             taken: None,
             picture: bake::texture(ctx, "screen", &grab.picture),
+            crop: grab.whole(),
+            frame: None,
             grab,
             tool: Tool::Area,
             before: prefs.tool,
@@ -115,19 +129,42 @@ impl Cover {
 
     /// Before something changes.
     fn note(&mut self) {
-        self.past.push(self.marks.clone());
+        self.past.push(Step { marks: self.marks.clone(), crop: self.crop });
         self.past.drain(..self.past.len().saturating_sub(100));
         self.future.clear();
     }
 
+    /// Lets go of what's being dragged. A mark that was only begun is as if it never was. False if there was nothing.
+    fn let_go(&mut self) -> bool {
+        let Some(drag) = self.drag.take() else { return false };
+        if matches!(drag, Drag::Mark) && self.marks.last().is_some_and(|mark| !mark.counts()) {
+            self.marks.pop();
+            self.patches.truncate(self.marks.len());
+            self.past.pop();
+        }
+        true
+    }
+
     fn undo(&mut self, ctx: &egui::Context, forward: bool) {
         self.stop_typing();
+        // A drag is about a mark that may be gone after this.
+        self.let_go();
+        if !forward && self.reframed() {
+            self.frame = Some(Frame::of(self.crop));
+            return;
+        }
         let (from, to) = if forward { (&mut self.future, &mut self.past) } else { (&mut self.past, &mut self.future) };
-        if let Some(marks) = from.pop() {
-            to.push(std::mem::replace(&mut self.marks, marks));
+        if let Some(step) = from.pop() {
+            to.push(Step { marks: std::mem::replace(&mut self.marks, step.marks), crop: std::mem::replace(&mut self.crop, step.crop) });
+            self.frame = self.frame.map(|_| Frame::of(self.crop));
             self.chosen = None;
             self.patch_all(ctx);
         }
+    }
+
+    /// The frame isn't where it was when the crop began.
+    fn reframed(&self) -> bool {
+        self.frame.is_some_and(|frame| frame.area != self.crop)
     }
 
     fn patch_all(&mut self, ctx: &egui::Context) {
@@ -158,6 +195,13 @@ impl Cover {
 
     /// The other of the two: dragging out an area, or drawing.
     fn swap(&mut self) {
+        if self.taken.is_some() {
+            return self.pick(if self.frame.is_some() { self.before } else { Tool::Crop });
+        }
+        // There's nothing to draw on something that moves.
+        if self.job.takes_time() {
+            return;
+        }
         self.stop_typing();
         if self.tool.is_area() {
             self.tool = self.before;
@@ -168,11 +212,16 @@ impl Cover {
     }
 
     pub fn pick(&mut self, tool: Tool) {
+        if tool == Tool::Crop && self.frame.is_some() {
+            return;
+        }
         self.stop_typing();
+        self.crop_it();
         if !self.tool.is_area() {
             self.before = self.tool;
         }
         (self.tool, self.chosen, self.pending) = (tool, None, None);
+        self.frame = (tool == Tool::Crop).then(|| Frame::of(self.crop));
     }
 
     /// What the bar's colour and size are about.
@@ -183,8 +232,17 @@ impl Cover {
     /// Where the area's edge is while it's dragged out, or what a click would take.
     fn area(&self, prefs: &Prefs, view: View, over_bar: bool, held: Modifiers) -> Option<(Box2, bool)> {
         let whole = self.grab.whole();
-        let limit = if prefs.one_screen { self.grab.screen(self.pointer.x as i32, self.pointer.y as i32) } else { whole };
-        let fixed = |at: Pos2| prefs.fixed.map(|(w, h)| Box2::new(at.x as i32, at.y as i32, at.x as i32 + w as i32, at.y as i32 + h as i32));
+        // The screen where it was begun, wherever the pointer went after that.
+        let start = if let Some(Drag::Area(from, _)) = self.drag { from } else { self.pointer };
+        let limit = if prefs.one_screen { self.grab.screen(start.x as i32, start.y as i32) } else { whole };
+        // Near the edge it goes back as far as it has to, so it's always that size.
+        let fixed = |at: Pos2| {
+            prefs.fixed.map(|(w, h)| {
+                let (w, h) = (w as i32, h as i32);
+                let (left, top) = ((at.x as i32).min(limit.right - w).max(limit.left), (at.y as i32).min(limit.bottom - h).max(limit.top));
+                Box2::new(left, top, left + w, top + h)
+            })
+        };
         match &self.drag {
             Some(Drag::Area(from, _)) if !self.only_windows() && (from.distance(self.pointer) * view.scale > SHAKE || prefs.fixed.is_some()) => {
                 let to = if held.shift { steady(Tool::Area, *from, self.pointer) } else { self.pointer };
@@ -277,6 +335,7 @@ fn tool_icon(tool: Tool) -> Icon {
         Tool::Blur => Icon::Blur,
         Tool::Pixels => Icon::Pixels,
         Tool::Marker => Icon::Marker,
+        Tool::Crop => Icon::Crop,
     }
 }
 
@@ -326,6 +385,19 @@ impl Cover {
     pub fn tool(&self) -> Tool {
         self.tool
     }
+
+    pub fn crop(&self) -> Box2 {
+        self.crop
+    }
+
+    pub fn frame(&self) -> Option<Box2> {
+        self.frame.map(|frame| frame.area)
+    }
+
+    /// Where a dot of a picture that was taken before is on the screen.
+    pub fn place(&self, ctx: &egui::Context, x: f32, y: f32) -> Pos2 {
+        self.laid(ctx, ctx.content_rect()).0.place(pos2(x, y))
+    }
 }
 
 #[cfg(test)]
@@ -337,6 +409,10 @@ impl App {
 
     pub fn tool_for_tests(&self, tool: Tool) -> Pos2 {
         self.cell_place(self.cover.as_ref().unwrap(), self.bar_for_tests(), Cell::Tool(tool)).center()
+    }
+
+    pub fn bar_has_for_tests(&self, name: &str) -> bool {
+        self.bar_cells(self.cover.as_ref().unwrap()).into_iter().flatten().any(|cell| format!("{cell:?}") == name)
     }
 
     /// By the first word of its name in the code.
@@ -367,14 +443,18 @@ impl App {
                 self.end_cover();
                 // Nothing was drawn, but the shot is still there.
                 match was {
-                    Some(taken) if self.prefs.does(Task::Draw) && taken.saved.is_none() => self.carry(taken),
-                    _ => self.come_back(),
+                    Some(taken) if (self.prefs.does(Task::Draw) || self.prefs.asks()) && taken.saved.is_none() => self.carry(taken),
+                    _ => {
+                        self.come_back();
+                        self.next_card();
+                    }
                 }
             }
             End::Settings => {
+                let films = cover.job.takes_time();
                 self.end_cover();
                 self.resume = None;
-                self.open_window(window::Section::Capture);
+                self.open_window(if films { window::Section::Record } else { window::Section::Capture });
             }
             End::Colour(colour) => {
                 self.end_cover();
@@ -382,8 +462,7 @@ impl App {
                 match self.machine.copy_words(&words, !self.prefs.to_clips) {
                     Ok(()) => {
                         self.sound(Sound::Copy);
-                        self.card = Some(Card::colour(colour, words));
-                        self.lay_card();
+                        self.lay_card(Card::colour(colour, words));
                     }
                     Err(why) => self.tell_wrong(why),
                 }
@@ -396,10 +475,16 @@ impl App {
                 }
                 let Cover { grab, marks, job, taken, .. } = *cover;
                 self.end_cover();
+                if job.takes_time() {
+                    return self.begin_film(job, &grab, cut.around());
+                }
                 self.busy = Some(Instant::now());
                 match taken {
                     None => self.cut_out(job, grab, cut, marks),
-                    Some(taken) => self.aside(move |_| News::Drawn(Taken { picture: Arc::new(bake::bake(&grab.picture, &cut, &marks)), saved: None, ..taken })),
+                    Some(taken) => self.aside(move |_| {
+                        let around = cut.around();
+                        News::Drawn(Taken { picture: Arc::new(bake::bake_on(&grab.picture, &cut, &marks, true)), at: (taken.at.0 + around.left, taken.at.1 + around.top), saved: None, ..taken })
+                    }),
                 }
             }
         }
@@ -408,17 +493,9 @@ impl App {
     fn cover_inside(&mut self, ui: &mut egui::Ui, cover: &mut Cover) -> End {
         let ctx = ui.ctx().clone();
         let room = ui.max_rect();
-        let size = pos2(cover.grab.picture.width() as f32, cover.grab.picture.height() as f32).to_vec2();
         let dot = 1.0 / ctx.pixels_per_point();
-        let view = if cover.taken.is_some() {
-            // As big as it is, unless that doesn't fit.
-            let free = Rect::from_min_max(room.min + vec2(40.0, 76.0), room.max - vec2(40.0, 40.0));
-            let scale = (free.width() / size.x).min(free.height() / size.y).min(dot);
-            let at = free.center() - size * scale / 2.0;
-            View { at: pos2(motion::near(&ctx, at.x), motion::near(&ctx, at.y)), scale }
-        } else {
-            View { at: room.min, scale: dot }
-        };
+        let whole = cover.grab.whole();
+        let (view, seen) = if cover.taken.is_some() { cover.laid(&ctx, room) } else { (View { at: room.min, scale: dot }, whole.rect()) };
         let born = if cover.frames < 3 && !motion::calm() { 0.0 } else { motion::run(&ctx, covered(), motion::QUICK).map_or(1.0, |gone| motion::ease(gone / motion::QUICK)) };
         let mut painter = ui.painter().clone();
         if cover.taken.is_some() {
@@ -430,18 +507,18 @@ impl App {
         if let Some(at) = ctx.input(|i| i.pointer.latest_pos()) {
             cover.pointer = view.back(at);
         }
-        let whole = cover.grab.whole();
-        let picture = view.area(whole.rect());
+        let picture = view.area(seen);
         if cover.taken.is_some() {
             painter.rect_filled(room, 0.0, Color32::from_black_alpha(190));
             painter.rect_filled(picture.expand(1.0), 0.0, white(40));
         }
-        painter.image(cover.picture.id(), picture, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        let size = whole.rect().size();
+        painter.image(cover.picture.id(), picture, Rect::from_min_max((seen.min.to_vec2() / size).to_pos2(), (seen.max.to_vec2() / size).to_pos2()), Color32::WHITE);
 
         // The bar comes first, as what's on it isn't also pressed below it.
         let point = view.place(cover.pointer);
         let bar = self.bar_place(cover, &ctx, view);
-        let busy = matches!(cover.drag, Some(Drag::Area(..) | Drag::Free(..) | Drag::Shift(..) | Drag::Mark));
+        let busy = matches!(cover.drag, Some(Drag::Area(..) | Drag::Free(..) | Drag::Shift(..) | Drag::Mark | Drag::Crop(..)));
         let shown = motion::turn(&ctx, Id::unique("bar shown"), cover.bar_there && !(busy && bar.expand(30.0).contains(point)), motion::QUICK) * born;
         let on_bar = shown > 0.5 && (bar.contains(point) || (!cover.tool.is_area() || cover.chosen.is_some()) && self.row_place(cover, bar).is_some_and(|row| row.contains(point)) || cover.open.is_some_and(|open| self.menu_place(cover, open, bar).contains(point)));
         let on_bar = on_bar && !busy;
@@ -452,9 +529,13 @@ impl App {
             bake::draw(&clip, view, mark, cover.patches.get(at).and_then(Option::as_ref), cover.typing == Some(at));
         }
 
+        if cover.taken.is_some() {
+            self.draw_crop(&painter, cover, view, seen, room);
+        }
+
         // Around the area it gets darker.
         let area = cover.area(&self.prefs, view, on_bar, held);
-        if cover.tool.is_area() && (cover.taken.is_none() || area.is_some()) {
+        if cover.tool.is_area() {
             let shade = Color32::from_black_alpha((self.prefs.dim.min(90) as f32 * 2.55 * born) as u8);
             let dark = area.map_or_else(|| vec![whole], |(area, _)| whole.without(area));
             for piece in dark {
@@ -484,7 +565,7 @@ impl App {
             }
             if self.prefs.info {
                 let (x, y) = (area.left + cover.grab.origin.0, area.top + cover.grab.origin.1);
-                let words = if cover.taken.is_some() { format!("W: {} H: {}", area.wide(), area.high()) } else { format!("X: {x} Y: {y} W: {} H: {}", area.wide(), area.high()) };
+                let words = format!("X: {x} Y: {y} W: {} H: {}", area.wide(), area.high());
                 // Below it, or inside where that isn't on the screen any more.
                 let screen = view.area(cover.grab.screen(area.left, area.bottom - 1).rect());
                 let top = if rect.bottom() + 36.0 < screen.bottom() { rect.bottom() + 8.0 } else { rect.bottom() - 34.0 };
@@ -519,6 +600,7 @@ impl App {
         }
         ctx.set_cursor_icon(match () {
             () if on_bar => CursorIcon::Default,
+            () if cover.frame.is_some() => cover.crop_cursor(view),
             () if matches!(cover.drag, Some(Drag::Move(..) | Drag::Shift(..))) => CursorIcon::Move,
             () if cover.typing.is_some() => CursorIcon::Text,
             () if !cover.tool.is_area() && !held.ctrl && self.under(cover, &painter).is_some() => CursorIcon::Move,
@@ -544,7 +626,7 @@ impl App {
         {
             if ctx.input(|i| i.pointer.primary_down()) { cover.bar_by = point.to_vec2() - *by } else { cover.drag = None }
         }
-        self.draw_toast(ui, view.area(cover.grab.screen(cover.pointer.x as i32, cover.pointer.y as i32).rect()).intersect(room));
+        self.draw_toast(ui, if cover.taken.is_some() { room } else { view.area(cover.grab.screen(cover.pointer.x as i32, cover.pointer.y as i32).rect()).intersect(room) });
         end
     }
 
@@ -552,7 +634,10 @@ impl App {
     fn help(&self, ui: &egui::Ui, cover: &Cover, view: View, busy: bool) {
         let words: &[(&str, &str)] = match () {
             () if cover.pending.is_some() => &[("Enter", "take it"), ("Drag", "change it"), ("Esc", "start over")],
-            () if cover.taken.is_some() => &[("Drag", "draw"), ("Ctrl Z", "undo"), ("Enter", "done")],
+            () if cover.frame.is_some() => &[("Drag", "the frame"), ("Enter", "crop"), ("Esc", "back")],
+            () if cover.taken.is_some() => &[("Drag", "draw"), ("C", "crop"), ("Ctrl Z", "undo"), ("Enter", "done")],
+            () if cover.job == Job::Scroll => &[("Drag", "over what scrolls"), ("Click", "a window"), ("Esc", "close")],
+            () if cover.job.takes_time() => &[("Drag", "what to record"), ("Click", "a window"), ("Space", "everything"), ("Esc", "close")],
             () if cover.job == Job::Words => &[("Drag", "over the text to copy it"), ("Esc", "close")],
             () if cover.job == Job::Colour => &[("Click", "copy the colour"), ("Esc", "close")],
             () if cover.only_windows() => &[("Click", "take the window"), ("Esc", "close")],
@@ -586,7 +671,9 @@ impl App {
 
     /// The mark below the pointer, the one on top first.
     fn under(&self, cover: &Cover, painter: &Painter) -> Option<usize> {
-        cover.marks.iter().rposition(|mark| mark.touches(cover.pointer, bake::words_size(painter, mark)))
+        // What was cropped off can't be seen, so it can't be meant either.
+        let seen = cover.taken.is_none() || cover.crop.rect().contains(cover.pointer);
+        cover.marks.iter().rposition(|mark| seen && mark.touches(cover.pointer, bake::words_size(painter, mark)))
     }
 
     fn lens(&self, painter: &Painter, cover: &Cover, point: Pos2, screen: Rect) {
@@ -647,9 +734,12 @@ impl App {
         let whole = cover.grab.whole();
         let (pressed, held) = ctx.input(|i| (i.events.iter().filter_map(|event| if let egui::Event::Key { key, pressed: true, .. } = event { Some(*key) } else { None }).collect::<Vec<_>>(), i.modifiers));
         for key in pressed {
+            if cover.crop_key(key, held) {
+                continue;
+            }
             match key {
                 Key::Escape => {
-                    if cover.open.take().is_some() || cover.drag.take().is_some() || cover.pending.take().is_some() || cover.chosen.take().is_some() {
+                    if cover.open.take().is_some() || cover.let_go() || cover.pending.take().is_some() || cover.chosen.take().is_some() {
                         continue;
                     }
                     return End::Cancel;
@@ -658,6 +748,7 @@ impl App {
                 Key::Space if cover.taken.is_none() => return End::Take(Cut::Square(whole)),
                 Key::Tab => cover.swap(),
                 Key::Delete if held.shift && !cover.marks.is_empty() => {
+                    cover.let_go();
                     cover.note();
                     (cover.marks, cover.patches, cover.chosen) = (Vec::new(), Vec::new(), None);
                 }
@@ -699,7 +790,8 @@ impl App {
                 _ if held.ctrl || held.alt => {}
                 _ => {
                     let name = key.name();
-                    if let Some(tool) = Tool::DRAWS.into_iter().find(|tool| tool.letter().is_some_and(|letter| name.len() == 1 && name.starts_with(letter))) {
+                    if !cover.job.takes_time()
+                        && let Some(tool) = Tool::DRAWS.into_iter().chain(cover.taken.is_some().then_some(Tool::Crop)).find(|tool| tool.letter().is_some_and(|letter| name.len() == 1 && name.starts_with(letter))) {
                         cover.pick(tool);
                     } else if let Ok(number) = name.parse::<usize>()
                         && cover.taken.is_none()
@@ -715,19 +807,26 @@ impl App {
 
     /// What Enter or the button takes: what was dragged out, what's pointed at, or everything there is.
     fn take_it(&self, cover: &Cover) -> End {
+        if cover.job == Job::Colour {
+            return self.colour_under(cover).map_or(End::No, End::Colour);
+        }
         let whole = cover.grab.whole();
         if let Some(cut) = &cover.pending {
             return End::Take(cut.clone());
         }
         if cover.taken.is_some() {
-            return End::Take(Cut::Square(whole));
+            return End::Take(Cut::Square(cover.crop));
         }
         let (x, y) = (cover.pointer.x as i32, cover.pointer.y as i32);
-        let area = cover.grab.pane(x, y).filter(|_| cover.tool == Tool::Area && self.prefs.windows).map_or(cover.grab.screen(x, y), |pane| pane.area.meet(whole));
+        let area = cover.grab.pane(x, y).filter(|_| cover.tool == Tool::Area && (self.prefs.windows || cover.only_windows())).map_or(cover.grab.screen(x, y), |pane| pane.area.meet(whole));
         End::Take(Cut::Square(area))
     }
 
     fn cover_pointer(&mut self, ctx: &egui::Context, cover: &mut Cover, view: View, held: Modifiers, area: Option<(Box2, bool)>, painter: &Painter) -> End {
+        if cover.frame.is_some() {
+            cover.crop_pointer(ctx, view, held);
+            return End::No;
+        }
         let (down, up, right, middle, twice, now_down) = ctx.input(|i| {
             let p = &i.pointer;
             (p.primary_pressed(), p.primary_released(), p.secondary_pressed(), p.button_pressed(PointerButton::Middle), p.button_double_clicked(PointerButton::Primary), p.primary_down())
@@ -758,11 +857,9 @@ impl App {
             return End::No;
         }
         if right {
+            cover.stop_typing();
             // One thing after the other is taken back, and then it closes.
-            if cover.drag.take().is_some() {
-                if cover.marks.last().is_some_and(|mark| !mark.counts()) {
-                    cover.marks.pop();
-                }
+            if cover.let_go() {
             } else if cover.open.take().is_some() || cover.pending.take().is_some() {
             } else if let Some(under) = self.under(cover, painter) {
                 cover.remove(ctx, under);
@@ -781,17 +878,15 @@ impl App {
                 let rect = view.area(now.rect());
                 let point = view.place(at);
                 let grip = handles(rect).into_iter().find(|(place, _)| place.distance(point) < 11.0).map(|(_, way)| way);
-                if twice && rect.contains(point) {
-                    return End::Take(Cut::Square(*now));
-                }
                 if let Some(way) = grip.or(rect.contains(point).then_some((0, 0))) {
                     cover.drag = Some(Drag::Shift(at, *now, way));
                     return End::No;
                 }
                 cover.pending = None;
-            } else if cover.pending.is_some() {
-                if twice && let Some(cut) = cover.pending.clone() {
-                    return End::Take(cut);
+            } else if let Some(cut) = &cover.pending {
+                if view.area(cut.around().rect()).contains(view.place(at)) {
+                    // It may be the first of two clicks.
+                    return End::No;
                 }
                 cover.pending = None;
             }
@@ -802,7 +897,6 @@ impl App {
             }
             return End::No;
         }
-        let limit = if self.prefs.one_screen { cover.grab.screen(at.x as i32, at.y as i32) } else { whole };
         match &mut cover.drag {
             Some(Drag::Area(from, last)) => {
                 if held.ctrl {
@@ -814,6 +908,7 @@ impl App {
             Some(Drag::Free(path)) if path.last().is_none_or(|last| last.distance(at) >= 2.0) => path.push(at),
             Some(Drag::Shift(from, was, way)) => {
                 let (x, y) = ((at.x - from.x) as i32, (at.y - from.y) as i32);
+                let limit = if self.prefs.one_screen { cover.grab.screen(was.left, was.top) } else { whole };
                 let mut now = *was;
                 if *way == (0, 0) {
                     let (x, y) = (x.clamp(limit.left - was.left, (limit.right - was.right).max(limit.left - was.left)), y.clamp(limit.top - was.top, (limit.bottom - was.bottom).max(limit.top - was.top)));
@@ -859,6 +954,10 @@ impl App {
             }
             _ => {}
         }
+        // The second of two clicks counts when it's let go.
+        if twice && let Some(cut) = &cover.pending && matches!(cover.drag, None | Some(Drag::Shift(.., (0, 0)))) && view.area(cut.around().rect()).contains(view.place(at)) {
+            return End::Take(cut.clone());
+        }
         if up && let Some(drag) = cover.drag.take() {
             match drag {
                 Drag::Area(..) if let Some((area, _)) = area => {
@@ -889,7 +988,7 @@ impl App {
             }
         } else if !now_down && matches!(cover.drag, Some(Drag::Area(..) | Drag::Free(..) | Drag::Mark | Drag::Move(..) | Drag::Shift(..))) {
             // It was let go where nobody saw it.
-            cover.drag = None;
+            cover.let_go();
         }
         End::No
     }
@@ -917,7 +1016,7 @@ impl App {
             return;
         }
         cover.chosen = None;
-        if cover.tool == Tool::Select || !cover.grab.whole().holds(at.x as i32, at.y as i32) {
+        if cover.tool == Tool::Select || !cover.crop.rect().contains(at) {
             return;
         }
         cover.note();
@@ -968,10 +1067,25 @@ impl App {
     /// What's on it from left to right. None is a break.
     fn bar_cells(&self, cover: &Cover) -> Vec<Option<Cell>> {
         let mut cells = vec![Some(Cell::Grip)];
+        if cover.job.takes_time() {
+            cells.push(None);
+            cells.extend([Job::Area, Job::Film, Job::Gif, Job::Scroll].map(|job| Some(Cell::Kind(job))));
+            cells.push(None);
+            cells.extend(match cover.job {
+                Job::Film => &[Cell::Hears, Cell::Mic, Cell::Pointer, Cell::Rate, Cell::Wait][..],
+                Job::Gif => &[Cell::Pointer, Cell::Rate, Cell::Wait],
+                _ => &[Cell::Top],
+            }.iter().map(|cell| Some(*cell)));
+            cells.push(None);
+            // As wide as each other, so nothing moves away below the hand.
+            cells.extend(if cover.pending.is_some() { &[Cell::Done][..] } else { &[Cell::Screens, Cell::Options] }.iter().map(|cell| Some(*cell)));
+            cells.push(Some(Cell::Close));
+            return cells;
+        }
         let all = matches!(cover.job, Job::Area | Job::Again | Job::Words | Job::Colour) && !cover.only_windows();
         if all {
             // First everything that ShareX has, in its order. What's only in Snap comes after it.
-            cells.extend([Some(Cell::Tool(Tool::Area)), None]);
+            cells.extend([Some(Cell::Tool(if cover.taken.is_some() { Tool::Crop } else { Tool::Area })), None]);
             cells.extend(Tool::DRAWS.map(|tool| Some(Cell::Tool(tool))));
             cells.extend([None, Some(Cell::Undo), Some(Cell::Redo)]);
         }
@@ -987,6 +1101,14 @@ impl App {
                 cells.extend([Some(Cell::Words), Some(Cell::Pipette)]);
             }
             cells.extend([Some(Cell::Screens), Some(Cell::After), Some(Cell::Options)]);
+            if all && self.film.is_none() {
+                // Only as many as there's room for on a small screen. The first leads to the others.
+                let room = cover.grab.screen(cover.grab.pointer.0, cover.grab.pointer.1).wide() as f32 / self.ctx.pixels_per_point();
+                let taken = cells.iter().map(|cell| cell.map_or(BREAK, Cell::wide)).sum::<f32>() + CELL + 12.0;
+                let many = ((room - taken) / CELL).clamp(0.0, 3.0) as usize;
+                let before = cells.len() - 3;
+                cells.splice(before..before, Job::REELS.into_iter().take(many).map(|job| Some(Cell::Kind(job))));
+            }
         } else {
             cells.extend([None, Some(Cell::After), Some(Cell::Done)]);
         }
@@ -996,6 +1118,9 @@ impl App {
 
     /// The second row: what the tool draws with. Empty for one that has nothing to choose.
     fn row_cells(&self, cover: &Cover) -> Vec<Cell> {
+        if cover.frame.is_some() {
+            return Shape::ALL.map(Cell::Shape).into_iter().chain([Cell::Trim, Cell::Crop]).collect();
+        }
         let subject = cover.subject();
         let all = [
             (subject.has_colour(), Cell::Colour),
@@ -1023,7 +1148,7 @@ impl App {
             view.area(cover.grab.screen(cover.grab.pointer.0, cover.grab.pointer.1).rect())
         };
         let at = pos2(motion::near(ctx, screen.center().x - wide / 2.0), screen.top()) + cover.bar_by;
-        Rect::from_min_size(pos2(at.x.clamp(screen.left(), (screen.right() - wide).max(screen.left())), at.y.clamp(screen.top(), screen.bottom() - HIGH)), vec2(wide, HIGH))
+        Rect::from_min_size(pos2(at.x.clamp(screen.left(), (screen.right() - wide).max(screen.left())), at.y.clamp(screen.top(), (screen.bottom() - HIGH).max(screen.top()))), vec2(wide, HIGH))
     }
 
     fn cell_place(&self, cover: &Cover, bar: Rect, wanted: Cell) -> Rect {
@@ -1154,8 +1279,10 @@ impl App {
             Cell::Tool(tool) => cover.tool == tool && !matches!(cover.job, Job::Words | Job::Colour),
             Cell::Words => cover.job == Job::Words,
             Cell::Pipette => cover.job == Job::Colour,
+            Cell::Kind(job) => cover.job == job,
             Cell::Shadow => style.shadow,
-            Cell::Done => true,
+            Cell::Shape(shape) => cover.frame.is_some_and(|frame| frame.shape == shape),
+            Cell::Done | Cell::Crop => true,
             _ => cover.open.is_some() && cover.open == cell.opens() && cell.wide() < 50.0,
         };
         let there = motion::turn(&ctx, id.with("on"), on, motion::QUICK);
@@ -1165,13 +1292,23 @@ impl App {
             chosen(painter, Rect::from_center_size(rect.center(), rect.size() * (0.8 + 0.2 * there)), 3.0, Color32::WHITE.gamma_multiply(there));
         }
         let can = match cell {
-            Cell::Undo => !cover.past.is_empty(),
+            Cell::Undo => !cover.past.is_empty() || cover.reframed(),
             Cell::Redo => !cover.future.is_empty(),
             _ => true,
         };
-        let ink = if can { INK.lerp_to_gamma(Color32::WHITE, lit) } else { Color32::from_rgb(0x66, 0x68, 0x6A) }.lerp_to_gamma(DARK, there);
+        // Those that can be on and off without being chosen are blue while they're on, and crossed out or grey while they're not.
+        let films = match cell {
+            Cell::Hears => Some(self.prefs.film_sound),
+            Cell::Mic => Some(self.prefs.film_mic),
+            Cell::Pointer => Some(self.prefs.film_pointer),
+            Cell::Wait => Some(self.prefs.film_wait > 0),
+            Cell::Top => Some(self.prefs.scroll_top),
+            _ => None,
+        };
+        let there_too = motion::turn(&ctx, id.with("lit"), films == Some(true), motion::QUICK);
+        let ink = if can { INK.lerp_to_gamma(Color32::WHITE, lit) } else { Color32::from_rgb(0x66, 0x68, 0x6A) }.lerp_to_gamma(DARK, there).lerp_to_gamma(AZURE, there_too);
         // What opens has a small arrow at its end.
-        let at = if cell.wide() > 50.0 && cell != Cell::Done { rect.center() - vec2(9.0, 0.0) } else { rect.center() };
+        let at = if cell.wide() > 50.0 && cell.opens().is_some() { rect.center() - vec2(9.0, 0.0) } else { rect.center() };
         if at != rect.center() {
             let open = motion::turn(&ctx, id.with("open"), cover.open == cell.opens(), motion::QUICK);
             let (x, y, by) = (rect.right() - 13.0, rect.center().y, 2.2 * (1.0 - 2.0 * open));
@@ -1192,16 +1329,25 @@ impl App {
             }
             Cell::Size => _ = write_mid(painter, at, &size_words(cover.subject(), style.size), bold(13.0), 40.0, ink),
             Cell::Corners => corner_sign(painter, at, style.round, ink),
-            Cell::Done => _ = write_mid(painter, at, "Done", bold(13.5), 60.0, DARK),
+            Cell::Done => _ = write_mid(painter, at, if cover.job.takes_time() { "Start" } else { "Done" }, bold(13.5), 60.0, DARK),
+            Cell::Rate => _ = write_mid(painter, at, &format!("{} fps", if cover.job == Job::Gif { self.prefs.gif_rate } else { self.prefs.film_rate }), bold(12.5), 60.0, ink),
+            Cell::Wait if self.prefs.film_wait > 0 => _ = write_mid(painter, at, &format!("{} s", self.prefs.film_wait), bold(13.0), 40.0, ink),
+            Cell::Hears if !self.prefs.film_sound => draw(painter, at, Icon::SpeakerOff, 19.0, 1.5, ink),
+            Cell::Mic if !self.prefs.film_mic => draw(painter, at, Icon::MicOff, 19.0, 1.5, ink),
+            Cell::Shape(shape) if shape != Shape::Same => _ = write_mid(painter, at, name, bold(13.0), 40.0, ink),
+            Cell::Trim => _ = write_mid(painter, at, name, bold(13.0), 90.0, ink),
             _ => draw(painter, at, cell.icon(), 19.0, 1.5, ink),
         }
-        if answer.hovered() {
+        // What's written on it needn't be said again.
+        if answer.hovered() && cell != Cell::Trim && !matches!(cell, Cell::Shape(shape) if shape != Shape::Same) {
             let key = match cell {
                 Cell::Tool(tool) => tool.letter().map(String::from),
                 Cell::Undo => Some("Ctrl + Z".into()),
                 Cell::Redo => Some("Ctrl + Y".into()),
-                Cell::Close => Some("Esc".into()),
-                Cell::Done => Some("Enter".into()),
+                // While there's a frame, both of these are about that.
+                Cell::Close if cover.frame.is_none() => Some("Esc".into()),
+                Cell::Done if cover.frame.is_none() => Some("Enter".into()),
+                Cell::Crop => Some("Enter".into()),
                 _ => None,
             };
             *tip = Some((rect, key.map_or(name.to_owned(), |key| format!("{name} ({key})"))));
@@ -1210,14 +1356,36 @@ impl App {
             return End::No;
         }
         self.sound(Sound::Tick);
+        if films.is_some() || cell == Cell::Rate {
+            let prefs = &mut self.prefs;
+            let next = |all: &[u32], now: u32| all.iter().copied().find(|one| *one > now).unwrap_or(all[0]);
+            match cell {
+                Cell::Hears => prefs.film_sound = !prefs.film_sound,
+                Cell::Mic => prefs.film_mic = !prefs.film_mic,
+                Cell::Pointer => prefs.film_pointer = !prefs.film_pointer,
+                Cell::Top => prefs.scroll_top = !prefs.scroll_top,
+                Cell::Wait => prefs.film_wait = next(&film::WAITS, prefs.film_wait),
+                _ if cover.job == Job::Gif => prefs.gif_rate = next(&film::GIF_RATES, prefs.gif_rate),
+                _ => prefs.film_rate = next(&film::RATES, prefs.film_rate),
+            }
+            self.keep_prefs();
+            return End::No;
+        }
         match cell {
+            Cell::Kind(job) => {
+                // What was dragged out may be just as good for that.
+                let pending = cover.pending.take().map(|cut| if job.takes_time() { Cut::Square(cut.around()) } else { cut });
+                cover.pick(Tool::Area);
+                (cover.job, cover.pending, cover.open) = (job, pending, None);
+            }
+            Cell::Options if cover.job.takes_time() => return End::Settings,
             Cell::Tool(tool) => {
                 cover.pick(tool);
                 if matches!(cover.job, Job::Words | Job::Colour) {
                     cover.job = Job::Area;
                 }
                 cover.open = None;
-                if !tool.is_area() && self.prefs.tool != tool {
+                if tool.draws() && self.prefs.tool != tool {
                     self.prefs.tool = tool;
                     self.keep_prefs();
                 }
@@ -1233,7 +1401,17 @@ impl App {
                 cover.job = if cover.job == Job::Colour { Job::Area } else { Job::Colour };
                 cover.pick(Tool::Area);
             }
-            Cell::Done => return self.take_it(cover),
+            Cell::Shape(shape) => cover.choose_shape(shape),
+            Cell::Trim => {
+                if !cover.trim(painter) {
+                    self.say("No plain edges");
+                }
+            }
+            Cell::Crop => cover.crop_it(),
+            Cell::Done => {
+                cover.crop_it();
+                return self.take_it(cover);
+            }
             Cell::Close => return End::Cancel,
             _ => cover.open = if cover.open == cell.opens() { None } else { cell.opens() },
         }
@@ -1379,14 +1557,15 @@ pub(super) fn task_look(task: Task) -> (Icon, Color32) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Cell { Grip, Tool(Tool), Colour, Fill, Size, Corners, Shadow, Undo, Redo, Words, Pipette, Screens, After, Options, Done, Close }
+enum Cell { Grip, Tool(Tool), Kind(Job), Hears, Mic, Pointer, Rate, Wait, Top, Colour, Fill, Size, Corners, Shadow, Undo, Redo, Words, Pipette, Screens, After, Options, Shape(Shape), Trim, Crop, Done, Close }
 
 impl Cell {
     fn wide(self) -> f32 {
         match self {
             Self::Grip => 34.0,
-            Self::Colour | Self::Fill | Self::Size | Self::Corners => 66.0,
+            Self::Colour | Self::Fill | Self::Size | Self::Corners | Self::Rate => 66.0,
             Self::Done => 2.0 * CELL,
+            Self::Trim => 96.0,
             _ => CELL,
         }
     }
@@ -1406,6 +1585,15 @@ impl Cell {
 
     fn icon(self) -> Icon {
         match self {
+            Self::Kind(Job::Film) => Icon::Cam,
+            Self::Kind(Job::Gif) => Icon::Gif,
+            Self::Kind(Job::Scroll) => Icon::Tall,
+            Self::Kind(_) => Icon::Camera,
+            Self::Hears => Icon::Speaker,
+            Self::Mic => Icon::Mic,
+            Self::Pointer => Icon::Pointer,
+            Self::Wait => Icon::Timer,
+            Self::Top => Icon::Up,
             Self::Undo => Icon::Undo,
             Self::Redo => Icon::Redo,
             Self::Shadow => Icon::Shade,
@@ -1414,6 +1602,8 @@ impl Cell {
             Self::Screens => Icon::Screen,
             Self::After => Icon::Zap,
             Self::Options => Icon::Sliders,
+            Self::Shape(_) => Icon::Photo,
+            Self::Crop => Icon::Tick,
             _ => Icon::Cross,
         }
     }
@@ -1422,6 +1612,16 @@ impl Cell {
         match self {
             Self::Grip => "Move the bar",
             Self::Tool(tool) => tool.name(),
+            Self::Kind(Job::Film) => "Record a video",
+            Self::Kind(Job::Gif) => "Record a GIF",
+            Self::Kind(Job::Scroll) => "Scrolling shot",
+            Self::Kind(_) => "Take a picture",
+            Self::Hears => "The PC’s sound",
+            Self::Mic => "Microphone",
+            Self::Pointer => "Show the pointer",
+            Self::Rate => "Frames a second",
+            Self::Wait => "Wait before it starts",
+            Self::Top => "Go to the top first",
             Self::Colour => "Colour",
             Self::Fill => "Fill",
             Self::Size => "Size",
@@ -1434,6 +1634,9 @@ impl Cell {
             Self::Screens => "Take a screen or window",
             Self::After => "After the shot",
             Self::Options => "Options",
+            Self::Shape(shape) => shape.name(),
+            Self::Trim => "Trim edges",
+            Self::Crop => "Crop",
             Self::Done => "Done",
             Self::Close => "Close",
         }

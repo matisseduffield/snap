@@ -16,6 +16,16 @@ pub fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> 
     action()
 }
 
+/// All of a file. None if it isn't there.
+pub fn read(path: &Path) -> Option<Vec<u8>> {
+    patiently(|| fs::read(path)).ok()
+}
+
+/// A file that makes no sense any more is kept beside where the next one will be written.
+pub fn set_aside(path: &Path) {
+    let _ = fs::copy(path, path.with_extension("broken"));
+}
+
 /// Writes beside the target, flushes, checks, then swaps it in: a crash leaves the old file or the new one, never half of one.
 pub fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let failed = |e: io::Error| format!("Couldn’t save: {e}");

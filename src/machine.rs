@@ -1,6 +1,7 @@
 //! The PC as Snap sees it. `win.rs` is the real one; here is one that isn't there, for tests and pictures.
 
 use crate::{
+    film::{Made, Rolling, Wanted},
     keys::{Combo, Heard, Job},
     marks::Box2,
     names::When,
@@ -9,6 +10,7 @@ use image::RgbaImage;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 /// A window that could be shot. The one in front comes first.
@@ -62,10 +64,15 @@ impl Grab {
 /// What must never be on a shot, however it got on the screen.
 pub const SECRET: [&str; 2] = ["stash", "swap"];
 
+/// Also when the program was renamed a little, as a browser does with one that's downloaded twice: "Stash (1)".
+pub fn is_secret(app: &str) -> bool {
+    app.split(|c: char| !c.is_alphanumeric()).next().is_some_and(|first| SECRET.iter().any(|one| first.eq_ignore_ascii_case(one)))
+}
+
 /// The parts of the picture where such a window can be seen: what's in front of it stays.
 pub fn secret_parts(panes: &[Pane]) -> Vec<Box2> {
     let mut found = Vec::new();
-    for (at, pane) in panes.iter().enumerate().filter(|(_, pane)| !pane.part && SECRET.contains(&pane.app.to_lowercase().as_str())) {
+    for (at, pane) in panes.iter().enumerate().filter(|(_, pane)| !pane.part && is_secret(&pane.app)) {
         let mut left = vec![pane.area];
         for before in panes[..at].iter().filter(|before| !before.part) {
             left = left.into_iter().flat_map(|piece| piece.without(before.area)).collect();
@@ -88,6 +95,11 @@ pub struct PinLook {
     pub quiet: bool,
 }
 
+/// How big a pin can get: five times its size, but no longer than this on its longest side. A whole screen would take half a gigabyte.
+pub fn most_zoom((wide, high): (u32, u32)) -> f32 {
+    (10_000.0 / wide.max(high).max(1) as f32).clamp(1.0, 5.0)
+}
+
 pub trait Machine: Send + Sync {
     /// Whether nothing of it is real.
     fn pretends(&self) -> bool {
@@ -97,6 +109,8 @@ pub trait Machine: Send + Sync {
     /// `quiet` keeps it out of what watches the clipboard, such as Clips.
     fn copy_picture(&self, picture: &RgbaImage, quiet: bool) -> Result<(), String>;
     fn copy_words(&self, words: &str, quiet: bool) -> Result<(), String>;
+    /// The file itself, the way Explorer copies one.
+    fn copy_file(&self, file: &Path, quiet: bool) -> Result<(), String>;
     /// One line for each line on the picture.
     fn read(&self, picture: &RgbaImage) -> Result<Vec<String>, String>;
     /// `at` is where its corner was on the desktop.
@@ -117,6 +131,16 @@ pub trait Machine: Send + Sync {
     /// Waits for the next key that's pressed. None for Escape, or if nobody presses anything.
     fn next_key(&self) -> Option<Combo>;
     fn move_pointer(&self, x: i32, y: i32);
+    /// Where the pointer is on the desktop.
+    fn pointer(&self) -> (i32, i32);
+    /// Starts recording. What keeps it from starting is said here, and what goes wrong later by the recording itself.
+    fn film(&self, wanted: Wanted) -> Result<Box<dyn Rolling>, String>;
+    /// A thin line around a part of the desktop, in this colour, that's on no picture and in nobody's way. None takes it away.
+    fn edge(&self, around: Option<(Box2, [u8; 3])>);
+    /// Only the picture of a part of the desktop, without the pointer.
+    fn dots(&self, area: Box2, hide_secrets: bool) -> Result<RgbaImage, String>;
+    /// Turns the wheel over that dot of the desktop. Down is more than 0.
+    fn wheel(&self, at: (i32, i32), notches: i32);
 }
 
 #[cfg(windows)]
@@ -135,15 +159,39 @@ pub fn known_as() -> &'static str {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Did { Copied(u32, u32), Words(String), Hushed, Pinned(u32, u32, (i32, i32)), Unpinned, Showed(PathBuf), Opened(PathBuf), Binned(PathBuf), Heard(usize), Moved(i32, i32) }
+pub enum Did { Copied(u32, u32), Words(String), Hushed, Pinned(u32, u32, (i32, i32)), Unpinned, Showed(PathBuf), Opened(PathBuf), Binned(PathBuf), Heard(usize), Moved(i32, i32), Filmed(Wanted), Paused(bool), Listened(bool, bool), Wheeled(i32), CopiedFile(PathBuf), Edged(Option<Box2>) }
 
 /// A PC that isn't there. What's done to it is only written down.
 pub struct MadeUp {
     pub grab: Grab,
-    pub did: Mutex<Vec<Did>>,
+    pub did: Arc<Mutex<Vec<Did>>>,
     pub folder: PathBuf,
     pub taken: Vec<Job>,
     pub next: Mutex<Option<Combo>>,
+    /// A long page, for scrolling: the area shows this much of it, from here down.
+    pub page: Option<(RgbaImage, Mutex<i32>)>,
+    pub ways: Ways,
+}
+
+/// Painted over what's seen of a page: from here down, and this many looks so far.
+pub type Over = Box<dyn Fn(&mut RgbaImage, i32, u32) + Send + Sync>;
+
+/// How the long page scrolls.
+pub struct Ways {
+    /// How far one notch goes.
+    pub notch: i32,
+    /// How far it glides from one look to the next, until it's there. Nought is at once.
+    pub glide: i32,
+    /// What doesn't scroll along, such as a header.
+    pub over: Option<Over>,
+    /// How far it still has to go, and how often it was looked at.
+    pub left: Mutex<(i32, u32)>,
+}
+
+impl Default for Ways {
+    fn default() -> Self {
+        Self { notch: 100, glide: 0, over: None, left: Mutex::default() }
+    }
 }
 
 impl Default for MadeUp {
@@ -167,7 +215,7 @@ impl Default for MadeUp {
         };
         static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let many = MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { grab, did: Mutex::default(), folder: std::env::temp_dir().join(format!("snap-made-up-{}-{many}", std::process::id())), taken: Vec::new(), next: Mutex::default() }
+        Self { grab, did: Arc::default(), folder: std::env::temp_dir().join(format!("snap-made-up-{}-{many}", std::process::id())), taken: Vec::new(), next: Mutex::default(), page: None, ways: Ways::default() }
     }
 }
 
@@ -200,6 +248,13 @@ impl Machine for MadeUp {
         }
         self.did(Did::Words(words.into()));
         Ok(())
+    }
+    fn copy_file(&self, file: &Path, _: bool) -> Result<(), String> {
+        self.did(Did::CopiedFile(file.into()));
+        Ok(())
+    }
+    fn edge(&self, around: Option<(Box2, [u8; 3])>) {
+        self.did(Did::Edged(around.map(|(area, _)| area)));
     }
     fn read(&self, _: &RgbaImage) -> Result<Vec<String>, String> {
         Ok(vec!["Left lever first,".into(), "then the door.".into()])
@@ -246,6 +301,61 @@ impl Machine for MadeUp {
     fn move_pointer(&self, x: i32, y: i32) {
         self.did(Did::Moved(x, y));
     }
+    fn film(&self, wanted: Wanted) -> Result<Box<dyn Rolling>, String> {
+        self.did(Did::Filmed(wanted.clone()));
+        let first = image::imageops::crop_imm(&self.grab.picture, wanted.area.left.max(0) as u32, wanted.area.top.max(0) as u32, wanted.area.wide() as u32, wanted.area.high() as u32).to_image();
+        Ok(Box::new(MadeUpFilm { wanted, first, did: self.did.clone() }))
+    }
+    fn pointer(&self) -> (i32, i32) {
+        let moved = self.did.lock().unwrap().iter().rev().find_map(|did| if let Did::Moved(x, y) = did { Some((*x, *y)) } else { None });
+        moved.unwrap_or((self.grab.origin.0 + self.grab.pointer.0, self.grab.origin.1 + self.grab.pointer.1))
+    }
+    fn dots(&self, area: Box2, _: bool) -> Result<RgbaImage, String> {
+        let seen = |from: &RgbaImage, down: i32| image::imageops::crop_imm(from, area.left.max(0) as u32, (area.top + down).max(0) as u32, area.wide() as u32, area.high() as u32).to_image();
+        let Some((page, down)) = &self.page else { return Ok(seen(&self.grab.picture, 0)) };
+        let (mut down, mut left) = (down.lock().unwrap(), self.ways.left.lock().unwrap());
+        let now = if self.ways.glide > 0 { left.0.clamp(-self.ways.glide, self.ways.glide) } else { left.0 };
+        *down += now;
+        *left = (left.0 - now, left.1 + 1);
+        let mut picture = seen(page, *down);
+        if let Some(over) = &self.ways.over {
+            over(&mut picture, *down, left.1);
+        }
+        Ok(picture)
+    }
+    fn wheel(&self, _: (i32, i32), notches: i32) {
+        self.did(Did::Wheeled(notches));
+        if let Some((page, down)) = &self.page {
+            let (mut down, mut left) = (down.lock().unwrap(), self.ways.left.lock().unwrap());
+            let most = (page.height() as i32 - self.grab.picture.height() as i32).max(0);
+            left.0 = (*down + left.0 + notches * self.ways.notch).clamp(0, most) - *down;
+            if self.ways.glide == 0 {
+                *down += std::mem::take(&mut left.0);
+            }
+        }
+    }
+}
+
+/// A recording that isn't one. It's always seven seconds long.
+struct MadeUpFilm { wanted: Wanted, first: RgbaImage, did: Arc<Mutex<Vec<Did>>> }
+
+impl Rolling for MadeUpFilm {
+    fn pause(&mut self, on: bool) {
+        self.did.lock().unwrap().push(Did::Paused(on));
+    }
+    fn hear(&mut self, sound: bool, mic: bool) {
+        self.did.lock().unwrap().push(Did::Listened(sound, mic));
+    }
+    fn long(&self) -> Duration {
+        Duration::from_secs(7)
+    }
+    fn wrong(&self) -> Option<String> {
+        None
+    }
+    fn stop(self: Box<Self>) -> Result<Made, String> {
+        crate::disk::write(&self.wanted.to, b"made up")?;
+        Ok(Made { wide: self.first.width(), high: self.first.height(), long: self.long(), bytes: 7, file: self.wanted.to, first: self.first, but: None })
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +373,15 @@ mod tests {
         let hidden = |x, y| parts.iter().any(|part| part.holds(x, y));
         assert!(hidden(60, 60) && hidden(30, 90) && !hidden(30, 30) && !hidden(150, 150));
         assert!(secret_parts(&panes[2..]).is_empty());
+        for (app, secret) in [("Stash (1)", true), ("swap-0.3.1", true), ("STASH", true), ("Stashed", false), ("My stash", false), ("", false)] {
+            assert_eq!(!secret_parts(&[pane(Box2::new(0, 0, 9, 9), app)]).is_empty(), secret, "{app}");
+        }
+    }
+
+    #[test]
+    fn a_big_pin_grows_less_and_keeps_its_shape() {
+        assert_eq!([most_zoom((300, 200)), most_zoom((20_000, 100)), most_zoom((0, 0))], [5.0, 1.0, 5.0]);
+        assert!((most_zoom((3840, 2160)) * 3840.0 - 10_000.0).abs() < 1.0);
     }
 
     #[test]

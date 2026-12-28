@@ -7,6 +7,7 @@ use crate::{
     names::{Naming, Sub},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{collections::HashMap, path::{Path, PathBuf}};
 
 /// What happens with a shot once it's taken. Any of them can be on together.
@@ -131,6 +132,29 @@ pub struct Prefs {
     pub pin_solid: u32,
     pub pin_step: u32,
 
+    // Recording
+    pub film_rate: u32,
+    /// Percent, as is the size.
+    pub film_quality: u32,
+    pub film_scale: u32,
+    /// What the PC plays, and what the microphone hears.
+    pub film_sound: bool,
+    pub film_mic: bool,
+    pub film_pointer: bool,
+    pub film_clicks: bool,
+    /// Seconds before it begins.
+    pub film_wait: u32,
+    /// Minutes after which it stops by itself. 0 for never.
+    pub film_most: u32,
+    pub gif_rate: u32,
+    pub gif_quality: u32,
+    pub gif_scale: u32,
+
+    // Scrolling shots
+    pub scroll_top: bool,
+    /// The highest they get, in dots.
+    pub scroll_most: u32,
+
     // Text and colours
     pub join: bool,
     pub find_words: bool,
@@ -146,12 +170,14 @@ pub struct Prefs {
     pub to_clips: bool,
     /// How loud its sounds are, in percent. 0 for none.
     pub sounds: u8,
-    /// How loud they were when they were last on.
+    /// How loud they are once they're on.
     pub loud: u8,
-    /// The shutter has a switch of its own.
-    pub shot_sound: bool,
+    /// The shutter when a shot is taken, also without the other sounds.
+    pub shutter: bool,
     pub still: bool,
     pub advanced: bool,
+    /// Which jobs it has heard of, so that new ones get their keys once.
+    pub knows: usize,
 }
 
 impl Default for Prefs {
@@ -167,6 +193,8 @@ impl Default for Prefs {
             folder: None, sub: Sub::Month, naming: Naming::Date, format: Format::Png, quality: 90, jpg_over: 2, scale: 100, number: 1,
             card_stays: 3, corner: Corner::Right, card_click: CardClick::Draw, card_big: false, card_in_games: false,
             pin_edge: true, pin_shadow: true, pin_solid: 100, pin_step: 10,
+            film_rate: 30, film_quality: 70, film_scale: 100, film_sound: true, film_mic: false, film_pointer: true, film_clicks: false, film_wait: 0, film_most: 0,
+            gif_rate: 15, gif_quality: 80, gif_scale: 100, scroll_top: false, scroll_most: 20_000,
             join: false, find_words: true, code: Code::Hex,
             // The one with the picture on it, and Page Up with others.
             keys: vec![
@@ -176,19 +204,71 @@ impl Default for Prefs {
                 (Job::Window, Some(Combo { ctrl: true, ..page_up })),
                 (Job::Everything, None),
                 (Job::Again, None),
+                (Job::Film, Some(Combo { shift: true, ..Combo::just(PRINT) })),
+                (Job::Gif, Some(Combo { ctrl: true, shift: true, ..Combo::just(PRINT) })),
+                (Job::Scroll, None),
                 (Job::Words, None),
                 (Job::Colour, None),
                 (Job::Unpin, None),
             ],
             before_others: true,
-            icon_click: IconClick::Popup, to_clips: true, sounds: 0, loud: 50, shot_sound: true, still: false, advanced: false,
+            icon_click: IconClick::Popup, to_clips: true, sounds: 0, loud: 50, shutter: false, still: false, advanced: false, knows: Job::ALL.len(),
         }
     }
 }
 
 impl Prefs {
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+        let Some(bytes) = disk::read(path) else { return Self::default() };
+        let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_else(|_| match serde_json::from_slice(&bytes) {
+            Ok(Value::Object(all)) => Self::mended(all),
+            _ => {
+                disk::set_aside(path);
+                Self::default()
+            }
+        });
+        let older = serde_json::from_slice::<Value>(&bytes).is_ok_and(|all| all.get("keys").is_some() && all.get("knows").is_none());
+        if older {
+            prefs.meet_new_jobs();
+        }
+        // Once it was one of the other sounds.
+        if let Ok(all) = serde_json::from_slice::<Value>(&bytes)
+            && all.get("shutter").is_none()
+        {
+            prefs.shutter = prefs.sounds > 0 && all.get("shot_sound") != Some(&Value::Bool(false));
+        }
+        prefs
+    }
+
+    /// Settings from before there was recording. It gets the usual keys, unless they do something else already.
+    fn meet_new_jobs(&mut self) {
+        for (job, key) in Self::default().keys {
+            if job.takes_time() && key.is_some() && !self.keys.iter().any(|(other, had)| *other == job || *had == key) {
+                self.keys.push((job, key));
+            }
+        }
+    }
+
+    /// Whatever makes sense: one thing that doesn't, such as a job that only a newer version knows, takes nothing else with it.
+    fn mended(all: Map<String, Value>) -> Self {
+        let good = all.into_iter().filter_map(|(name, value)| {
+            let fits = |value: &Value| serde_json::from_value::<Self>(Value::Object(Map::from_iter([(name.clone(), value.clone())]))).is_ok();
+            let value = match value {
+                value if fits(&value) => value,
+                Value::Array(mut all) => {
+                    all.retain(|one| fits(&Value::Array(vec![one.clone()])));
+                    Value::Array(all)
+                }
+                Value::Object(mut all) => {
+                    all.retain(|key, one| fits(&Value::Object(Map::from_iter([(key.clone(), one.clone())]))));
+                    Value::Object(all)
+                }
+                _ => return None,
+            };
+            let empty = value.as_array().is_some_and(Vec::is_empty);
+            (!empty && fits(&value)).then_some((name, value))
+        });
+        serde_json::from_value(Value::Object(good.collect())).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -316,6 +396,30 @@ mod tests {
     }
 
     #[test]
+    fn one_thing_that_makes_no_sense_takes_nothing_else_with_it() {
+        let folder = std::env::temp_dir().join(format!("snap-prefs-mended-{}", std::process::id()));
+        let file = folder.join("settings.json");
+        let mut prefs = Prefs { dim: 60, folder: Some("shots".into()), number: 41, last: None, ..Default::default() };
+        prefs.flip(Task::Pin);
+        prefs.set_key(Job::Words, 0, Some(Combo { ctrl: true, ..Combo::just(0x54) }));
+        prefs.styles.insert(Tool::Pen, Style { size: 9.0, ..Style::of(Tool::Pen) });
+        prefs.save(&file).unwrap();
+        let mut all: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        // From a newer version, from one where it was something else, and changed by hand.
+        all["tasks"].as_array_mut().unwrap().push("Upload".into());
+        all["keys"].as_array_mut().unwrap().push(serde_json::json!(["Sing", null]));
+        all["styles"]["Stamp"] = serde_json::json!({});
+        (all["corner"], all["fixed"], all["last"]) = ("Middle".into(), serde_json::json!([640, "x"]), 5.into());
+        std::fs::write(&file, all.to_string()).unwrap();
+        assert_eq!(Prefs::load(&file), prefs);
+        // Nothing to save there, but it isn't thrown away either.
+        std::fs::write(&file, "{\"dim\": ").unwrap();
+        assert_eq!(Prefs::load(&file), Prefs::default());
+        assert_eq!(std::fs::read(folder.join("settings.broken")).unwrap(), b"{\"dim\": ");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn the_ready_made_ways_are_recognised() {
         let mut prefs = Prefs::default();
         for way in [Way::Copy, Way::Save, Way::Both, Way::Ask] {
@@ -371,5 +475,16 @@ mod tests {
         assert_eq!((prefs.keys_of(Job::Words), prefs.keys_of(Job::Area)), (vec![print, other], vec![]));
         prefs.set_key(Job::Words, 1, None);
         assert_eq!(prefs.keys_of(Job::Words), [print]);
+    }
+
+    #[test]
+    fn whoever_heard_the_shutter_still_does() {
+        let folder = std::env::temp_dir().join(format!("snap-shutter-{}", std::process::id()));
+        let file = folder.join("settings.json");
+        for (words, shutter) in [(r#"{"sounds": 40, "shot_sound": true}"#, true), (r#"{"sounds": 40, "shot_sound": false}"#, false), (r#"{"sounds": 0, "shot_sound": true}"#, false), (r#"{"sounds": 0, "shutter": true}"#, true)] {
+            disk::write(&file, words.as_bytes()).unwrap();
+            assert_eq!(Prefs::load(&file).shutter, shutter, "{words}");
+        }
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

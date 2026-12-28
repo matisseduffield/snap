@@ -48,6 +48,16 @@ pub struct Patch {
 }
 
 pub fn texture(ctx: &egui::Context, name: &str, picture: &RgbaImage) -> TextureHandle {
+    // The graphics card has a limit, and going over it would end the program. It's only what's seen that gets coarser.
+    let part = ctx.input(|i| i.max_texture_side) as f32 / picture.width().max(picture.height()) as f32;
+    let smaller;
+    let picture = if part < 1.0 {
+        let less = |many: u32| ((many as f32 * part) as u32).max(1);
+        smaller = image::imageops::thumbnail(picture, less(picture.width()), less(picture.height()));
+        &smaller
+    } else {
+        picture
+    };
     let size = [picture.width() as usize, picture.height() as usize];
     // Close by, each dot of the screen is a square.
     let how = TextureOptions { magnification: TextureFilter::Nearest, ..TextureOptions::LINEAR };
@@ -186,7 +196,7 @@ fn shape(painter: &Painter, view: View, mark: &Mark, patch: Option<&Patch>, care
             }
         }
         // All of these are done at once, see `spots`.
-        Tool::Spot | Tool::Select | Tool::Area | Tool::AreaEllipse | Tool::AreaFree => {}
+        Tool::Spot | Tool::Select | Tool::Area | Tool::AreaEllipse | Tool::AreaFree | Tool::Crop => {}
     }
 }
 
@@ -219,6 +229,11 @@ pub fn spots(painter: &Painter, view: View, whole: Box2, marks: &[Mark]) {
 
 /// The finished picture: what's cut out of the shot, with everything that was drawn on it.
 pub fn bake(shot: &RgbaImage, cut: &Cut, marks: &[Mark]) -> RgbaImage {
+    bake_on(shot, cut, marks, false)
+}
+
+/// The same on a picture that may be see-through in places, and stays that way.
+pub fn bake_on(shot: &RgbaImage, cut: &Cut, marks: &[Mark], clear: bool) -> RgbaImage {
     let whole = Box2::new(0, 0, shot.width() as i32, shot.height() as i32);
     let around = cut.around().meet(whole);
     if around.is_empty() {
@@ -226,8 +241,13 @@ pub fn bake(shot: &RgbaImage, cut: &Cut, marks: &[Mark]) -> RgbaImage {
     }
     let size = (around.wide() as u32, around.high() as u32);
     let mut picture = image::imageops::crop_imm(shot, around.left as u32, around.top as u32, size.0, size.1).to_image();
-    // Whatever was there before, a screen isn't see-through.
-    picture.pixels_mut().for_each(|dot| dot[3] = 255);
+    if clear {
+        // What's drawn is laid over colours that are as dim as they're see-through.
+        picture.pixels_mut().for_each(|dot| (0..3).for_each(|c| dot[c] = (u16::from(dot[c]) * u16::from(dot[3]) / 255) as u8));
+    } else {
+        // Whatever was there before, a screen isn't see-through.
+        picture.pixels_mut().for_each(|dot| dot[3] = 255);
+    }
     if !marks.is_empty() {
         let ctx = egui::Context::default();
         look::style(&ctx);
@@ -244,6 +264,12 @@ pub fn bake(shot: &RgbaImage, cut: &Cut, marks: &[Mark]) -> RgbaImage {
         let mut paper = Paper::default();
         paper.take(out.textures_delta, out.shapes);
         paper.over(&ctx, &mut picture, 1.0);
+    }
+    if clear {
+        for dot in picture.pixels_mut().filter(|dot| dot[3] > 0) {
+            let solid = u16::from(dot[3]);
+            (0..3).for_each(|c| dot[c] = (u16::from(dot[c]) * 255 / solid).min(255) as u8);
+        }
     }
     if !matches!(cut, Cut::Square(_)) {
         for (x, y, dot) in picture.enumerate_pixels_mut() {
@@ -376,6 +402,18 @@ mod tests {
 
     fn mark(tool: Tool, from: (f32, f32), to: (f32, f32)) -> Mark {
         Mark { to: pos2(to.0, to.1), style: Style { shadow: false, ..Style::of(tool) }, ..Mark::new(tool, pos2(from.0, from.1), Style::of(tool)) }
+    }
+
+    #[test]
+    fn a_picture_that_is_see_through_in_places_stays_that_way() {
+        let shot = RgbaImage::from_fn(60, 60, |x, _| Rgba(if x < 30 { [0; 4] } else { [200, 100, 40, 128] }));
+        let mut mark = Mark::new(Tool::Line, pos2(5.0, 30.0), Default::default());
+        mark.to = pos2(55.0, 30.0);
+        let done = bake_on(&shot, &Cut::Square(Box2::new(0, 0, 60, 60)), &[mark], true);
+        assert_eq!(done.get_pixel(10, 5), &Rgba([0; 4]));
+        let half = done.get_pixel(50, 5);
+        assert!(half[3] == 128 && half[0].abs_diff(200) < 3 && half[1].abs_diff(100) < 3, "{half:?}");
+        assert!(done.get_pixel(10, 30)[3] > 250);
     }
 
     #[test]

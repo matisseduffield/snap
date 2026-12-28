@@ -1,4 +1,4 @@
-//! The popup: four ways to take a shot, the last few, and where they go. And its menu.
+//! The popup: the ways to take a shot or record, the last few, and where they go. And its menu.
 
 use super::*;
 use card::Wish;
@@ -16,6 +16,11 @@ const BREAK: f32 = 13.0;
 #[derive(Clone, Copy)]
 enum Choice { Everything, Again, Colour, Window, Folder, Settings, Along, Quit }
 
+const TILES: [(Job, &str); 8] = [
+    (Job::Area, "Area"), (Job::Window, "Window"), (Job::Screen, "Screen"), (Job::Scroll, "Scrolling"),
+    (Job::Film, "Video"), (Job::Gif, "GIF"), (Job::Words, "Text"), (Job::Colour, "Colour"),
+];
+
 const CHOICES: [Option<Choice>; 10] = [
     Some(Choice::Everything), Some(Choice::Again), Some(Choice::Colour), None,
     Some(Choice::Window), Some(Choice::Folder), Some(Choice::Settings), None,
@@ -30,8 +35,11 @@ pub(super) fn job_look(job: Job) -> (Icon, Color32) {
         Job::Area => (Icon::Area, BLUE),
         Job::Window => (Icon::Window, VIOLET),
         Job::Screen => (Icon::Screen, LEAF),
-        Job::Everything => (Icon::Whole, TEAL),
+        Job::Everything => (Icon::Whole, SKY),
         Job::Again => (Icon::Again, GREY),
+        Job::Film => (Icon::Cam, RED),
+        Job::Gif => (Icon::Gif, VIOLET),
+        Job::Scroll => (Icon::Tall, TEAL),
         Job::Words => (Icon::Words, ORANGE),
         Job::Colour => (Icon::Pipette, PINK),
         Job::Unpin => (Icon::Pin, RED),
@@ -42,7 +50,7 @@ impl App {
     pub(super) fn whole(&self) -> Vec2 {
         let inside = match self.page {
             Page::Menu => CHOICES.iter().map(|choice| if choice.is_some() { OPTION } else { BREAK }).sum(),
-            Page::Main => HEAD + TILE + GAP + SHOTS + GAP + FOOT,
+            Page::Main => HEAD + 2.0 * (TILE + GAP) + SHOTS + GAP + FOOT,
         };
         vec2(WIDTH, inside + 2.0 * MARGIN) + Vec2::splat(2.0 * ROOM)
     }
@@ -58,14 +66,15 @@ impl App {
         }
         area.min.y += HEAD;
         let wide = (area.width() - 3.0 * GAP) / 4.0;
-        for (at, (job, words)) in [(Job::Area, "Area"), (Job::Window, "Window"), (Job::Screen, "Screen"), (Job::Words, "Text")].into_iter().enumerate() {
-            let rect = Rect::from_min_size(area.min + vec2(at as f32 * (wide + GAP), 0.0), vec2(wide, TILE));
-            let (icon, colour) = job_look(job);
-            if square(ui, rect, icon, colour, words) {
+        for (at, (job, words)) in TILES.into_iter().enumerate() {
+            let rect = Rect::from_min_size(area.min + vec2((at % 4) as f32 * (wide + GAP), (at / 4) as f32 * (TILE + GAP)), vec2(wide, TILE));
+            let ends = self.film.as_ref().is_some_and(|film| film.job == job);
+            let (icon, colour) = if ends { (Icon::Stop, RED) } else { job_look(job) };
+            if square(ui, rect, icon, colour, if ends { "Stop" } else { words }) {
                 return self.start(job, true);
             }
         }
-        let row = Rect::from_min_size(area.min + vec2(0.0, TILE + GAP), vec2(area.width(), SHOTS));
+        let row = Rect::from_min_size(area.min + vec2(0.0, 2.0 * (TILE + GAP)), vec2(area.width(), SHOTS));
         let last: Vec<Shot> = self.shots.all.iter().take(3).cloned().collect();
         let wide = (row.width() - 2.0 * GAP) / 3.0;
         for at in 0..3 {
@@ -77,7 +86,7 @@ impl App {
                 continue;
             };
             if let Some(wish) = self.small_shot(ui, rect, shot, &[Wish::Copy, Wish::Draw]) {
-                self.grant_file(wish, shot.file.clone());
+                self.grant_shot(wish, shot);
             }
         }
         let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - FOOT), area.max);
@@ -102,11 +111,14 @@ impl App {
     /// One of the shots that were saved, with what can be done with it while it's pointed at.
     pub(super) fn small_shot(&mut self, ui: &egui::Ui, rect: Rect, shot: &Shot, wishes: &[Wish]) -> Option<Wish> {
         let ctx = ui.ctx();
+        // A recording has a small picture of its own, and is played rather than drawn on.
+        let wishes = if shot.is_film() { &[Wish::Play, Wish::Copy] } else { wishes };
         let id = Id::unique(("small shot", &shot.file));
         let answer = press(ui, rect, id, &shot.name());
         let painter = ui.painter();
         painter.rect_filled(rect, round(10.0), CARD);
-        if let Some(picture) = self.thumb(&shot.file) {
+        let from = if shot.is_film() { shot.still.as_ref() } else { Some(&shot.file) };
+        if let Some(picture) = from.and_then(|file| self.thumb(file)) {
             cover(painter, rect, round(10.0), &picture, Color32::WHITE);
         }
         painter.rect_stroke(rect, round(10.0), Stroke::new(1.0, white(22)), egui::StrokeKind::Inside);
@@ -114,6 +126,11 @@ impl App {
         let there = motion::turn(ctx, id.with("over"), over, motion::QUICK);
         if there > 0.0 {
             painter.rect_filled(rect, round(10.0), Color32::from_black_alpha((150.0 * there) as u8));
+        }
+        if shot.is_film() {
+            let mut painter = painter.clone();
+            painter.multiply_opacity(1.0 - there);
+            time_chip(&painter, rect.right_bottom() - vec2(5.0, 5.0), &snap::shots::time(shot.long.into()));
         }
         let mut wanted = None;
         if over {

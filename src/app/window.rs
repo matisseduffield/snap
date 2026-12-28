@@ -10,7 +10,7 @@ const BAR: Color32 = Color32::from_rgb(0x1B, 0x1D, 0x1F);
 const GAP: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Section { Shots, After, Capture, Files, Keys, General, About }
+pub enum Section { Shots, After, Capture, Record, Files, Keys, General, About }
 
 pub struct Panel {
     pub section: Section,
@@ -150,10 +150,11 @@ impl App {
         let rows = [
             (Section::Shots, 61.0, Icon::Photos, VIOLET, "Shots", if many > 0 { many.to_string() } else { String::new() }),
             (Section::Capture, 113.0, Icon::Area, BLUE, "Taking a shot", String::new()),
-            (Section::After, 149.0, Icon::Zap, ORANGE, "After a shot", String::new()),
-            (Section::Files, 185.0, Icon::Folder, LEAF, "Files", String::new()),
-            (Section::Keys, 221.0, Icon::Keys, PINK, "Keys", String::new()),
-            (Section::General, 257.0, Icon::Sliders, GREY, "General", String::new()),
+            (Section::Record, 149.0, Icon::Cam, RED, "Recording", String::new()),
+            (Section::After, 185.0, Icon::Zap, ORANGE, "After a shot", String::new()),
+            (Section::Files, 221.0, Icon::Folder, LEAF, "Files", String::new()),
+            (Section::Keys, 257.0, Icon::Keys, PINK, "Keys", String::new()),
+            (Section::General, 293.0, Icon::Sliders, GREY, "General", String::new()),
             (Section::About, 500.0, Icon::Info, GREY, "About", String::new()),
         ];
         painter.hline(20.0..=SIDE - 21.0, 104.5, Stroke::new(1.0, white(16)));
@@ -229,7 +230,7 @@ impl App {
                 continue;
             }
             if let Some(wish) = self.small_shot(&inside, rect, shot, &[Wish::Copy, Wish::Draw, Wish::Pin]) {
-                wanted = Some((wish, shot.file.clone()));
+                wanted = Some((wish, shot.clone()));
             }
             let line = pos2(rect.left() + 3.0, rect.bottom() + 16.0);
             let words = if shot.app.is_empty() { shot.name() } else { shot.app.clone() };
@@ -244,15 +245,7 @@ impl App {
                 answer.clicked()
             };
             if place(11.0, Icon::Trash, "To the Recycle Bin") {
-                match self.machine.bin(&shot.file) {
-                    Ok(()) => {
-                        self.shots.all.retain(|other| other.file != shot.file);
-                        let _ = self.shots.keep();
-                        self.sound(Sound::Gone);
-                        self.say("In the Recycle Bin");
-                    }
-                    Err(why) => self.say_bad(why),
-                }
+                self.throw(&shot.file);
             }
             if place(36.0, Icon::Folder, "Show in folder") {
                 self.machine.show(&shot.file);
@@ -260,8 +253,8 @@ impl App {
             write_to(inside.painter(), end - vec2(54.0, 0.0), &snap::shots::ago(shot.at, now), medium(12.5), 60.0, QUIET);
         }
         scroll_bar(ui.painter(), list.translate(vec2(12.0, 0.0)), all, at);
-        if let Some((wish, file)) = wanted {
-            self.grant_file(wish, file);
+        if let Some((wish, shot)) = wanted {
+            self.grant_shot(wish, &shot);
         }
     }
 

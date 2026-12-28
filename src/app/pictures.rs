@@ -48,7 +48,7 @@ fn filled(screen: &mut Screen) {
     for (at, (x, y, w, h, app, gone)) in parts.into_iter().enumerate().rev() {
         let file = folder.join(format!("Snap {at}.png"));
         image::imageops::crop_imm(desk, x, y, w, h).to_image().save(&file).unwrap();
-        screen.app.shots.add(Shot { file, at: now - gone, wide: w, high: h, app: app.into(), words: String::new() }).unwrap();
+        screen.app.shots.add(Shot { file, at: now - gone, wide: w, high: h, app: app.into(), ..Default::default() }).unwrap();
     }
 }
 
@@ -118,11 +118,30 @@ fn pictures() {
             save("d3 drawing later", &screen);
         });
         s.spawn(|| {
+            let mut screen = shooting(|prefs| prefs.flip(Task::Draw));
+            screen.drag(pos2(150.0, 92.0), pos2(1210.0, 922.0));
+            screen.until(|app| app.cover.as_ref().is_some_and(|cover| cover.taken.is_some()));
+            screen.key(Key::A);
+            screen.drag(pos2(900.0, 600.0), pos2(780.0, 480.0));
+            screen.key(Key::C);
+            screen.point(pos2(300.0, 1000.0));
+            save("d4 crop", &screen);
+            screen.pull(pos2(470.0, 300.0), pos2(1100.0, 640.0));
+            save("d5 crop pulled", &screen);
+            screen.button(PointerButton::Primary, false);
+            screen.click(screen.app.cell_for_tests("Shape(Square)"));
+            save("d6 crop square", &screen);
+            screen.point(screen.app.cell_for_tests("Shape(Same)"));
+            screen.key(Key::Enter);
+            screen.point(pos2(300.0, 1000.0));
+            save("d7 cropped", &screen);
+        });
+        s.spawn(|| {
             for (scale, way, name) in [(2.0, snap::prefs::Way::Both, "e1 card"), (2.0, snap::prefs::Way::Ask, "e2 asks")] {
                 let mut screen = Screen::on(desk(), scale);
                 screen.app.prefs.tasks = way.tasks();
                 let picture = image::imageops::crop_imm(&screen.pc.grab.picture, 186, 224, 660, 380).to_image();
-                screen.app.carry(Taken { picture: Arc::new(picture), at: (0, 0), app: "Browser".into(), saved: None, game: false });
+                screen.app.carry(Taken { picture: Arc::new(picture), at: (0, 0), app: "Browser".into(), ..Default::default() });
                 screen.until(|app| app.card.is_some());
                 save(name, &screen);
                 screen.point(pos2(110.0, 260.0));
@@ -154,6 +173,57 @@ fn pictures() {
             save("f3 menu", &screen);
         });
         s.spawn(|| {
+            for (job, name) in [(Job::Film, "i1 video"), (Job::Gif, "i2 gif"), (Job::Scroll, "i3 scroll")] {
+                let mut screen = Screen::on(desk(), 1.0);
+                screen.app.prefs.film_mic = job == Job::Film;
+                screen.shoot(job);
+                screen.pull(pos2(186.0, 224.0), pos2(1176.0, 640.0));
+                screen.point(pos2(1176.0, 640.0));
+                save(name, &screen);
+            }
+            let mut screen = shooting(|_| {});
+            screen.point(screen.app.cell_for_tests("Kind(Film)"));
+            save("i0 the way there", &screen);
+        });
+        s.spawn(|| {
+            let mut screen = Screen::on(desk(), 2.0);
+            screen.app.prefs.film_mic = true;
+            screen.app.prefs.film_wait = 3;
+            screen.shoot(Job::Film);
+            screen.drag(pos2(93.0, 112.0), pos2(588.0, 320.0));
+            save("j1 waits", &screen);
+            screen.wait(3.5);
+            screen.settle();
+            save("j2 records", &screen);
+            let right = screen.size().x - ROOM - 7.0 - 78.0 - 5.0;
+            let place = |back: f32| pos2(right - 19.0 - back * 36.0, ROOM + 24.0);
+            screen.click(place(3.0));
+            screen.click(place(1.0));
+            save("j3 paused and muted", &screen);
+            screen.click(place(0.0));
+            save("j4 throws away", &screen);
+            screen.app.end_film();
+            screen.until(|app| app.card.is_some());
+            save("j5 card", &screen);
+            screen.point(pos2(140.0, 140.0));
+            save("j6 card pointed", &screen);
+            screen.app.put_card_away();
+            filled(&mut screen);
+            let films: Vec<Shot> = screen.app.shots.all.iter().filter(|shot| shot.is_film()).cloned().collect();
+            screen.app.shots.all.retain(|shot| !shot.is_film());
+            screen.app.shots.all.splice(1..1, films);
+            screen.window(Section::Shots);
+            screen.point(pos2(700.0, 500.0));
+            save("j7 in the list", &screen);
+            screen.app.close();
+            screen.app.start(Job::Film, false);
+            screen.until(|app| app.cover.is_some());
+            screen.drag(pos2(93.0, 112.0), pos2(588.0, 320.0));
+            screen.wait(3.5);
+            screen.open(false);
+            save("j8 popup meanwhile", &screen);
+        });
+        s.spawn(|| {
             let mut screen = Screen::on(desk(), 2.0);
             screen.window(Section::General);
             screen.write("card");
@@ -168,7 +238,7 @@ fn pictures() {
             screen.wait(0.5);
             save("h2 other look", &screen);
         });
-        for (at, section) in [Section::Shots, Section::After, Section::Capture, Section::Files, Section::Keys, Section::General, Section::About].into_iter().enumerate() {
+        for (at, section) in [Section::Shots, Section::After, Section::Capture, Section::Files, Section::Keys, Section::General, Section::About, Section::Record].into_iter().enumerate() {
             s.spawn(move || {
                 let mut screen = Screen::on(desk(), 2.0);
                 if section == Section::Shots {

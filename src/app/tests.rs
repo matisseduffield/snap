@@ -7,6 +7,9 @@ use machine::{Did, MadeUp};
 use snap::{marks::Tool, prefs::{CardClick, IconClick, Way}};
 use window::Section;
 
+mod faults;
+mod films;
+
 pub struct Screen {
     pub ctx: egui::Context,
     pub app: App,
@@ -86,6 +89,7 @@ impl Screen {
             () if self.app.cover.is_some() => vec2(self.pc.grab.picture.width() as f32, self.pc.grab.picture.height() as f32) / self.ctx.pixels_per_point(),
             () if self.app.card.is_some() => self.app.card_size(),
             () if self.app.panel.is_some() => WINDOW,
+            () if self.app.film.is_some() && !self.app.open => self.app.film_room(),
             () => self.app.whole(),
         }
     }
@@ -677,14 +681,16 @@ fn sounds_are_off_until_they_are_switched_on_and_as_loud_as_asked() {
     screen.drag(pos2(end.x - 110.0, end.y), pos2(end.x + 40.0, end.y));
     assert_eq!((screen.app.prefs.sounds, screen.app.prefs.loud), (100, 100));
     assert!(screen.has("100%"));
-    // A shot has its shutter, unless that's switched off by itself.
-    for shutter in [true, false] {
-        screen.app.prefs.shot_sound = shutter;
+    assert!(screen.app.prefs.shutter, "it came along");
+    // A shot has its shutter, unless that's switched off by itself. And it can be the only one that's on.
+    for (shutter, sounds) in [(true, 100), (false, 100), (true, 0)] {
+        (screen.app.prefs.shutter, screen.app.prefs.sounds) = (shutter, sounds);
         screen.app.sounded.borrow_mut().clear();
         let before = screen.app.shots.all.len();
         screen.shoot(Job::Screen);
         screen.until(|app| app.shots.all.len() > before);
         assert_eq!(screen.app.sounded.borrow().contains(&Sound::Shot), shutter);
+        assert!(sounds > 0 || screen.app.sounded.borrow().iter().all(|sound| *sound == Sound::Shot));
     }
 }
 
@@ -707,4 +713,305 @@ fn nothing_moves_once_it_has_settled() {
         screen.wait(1.0);
         assert!(screen.delay > Duration::from_secs(60), "{section:?} {:?}", screen.delay);
     }
+}
+
+/// A picture where every dot says where it is, opened to be drawn on.
+fn drawing_on(wide: u32, high: u32) -> Screen {
+    drawing_at(1.0, wide, high)
+}
+
+fn drawing_at(scale: f32, wide: u32, high: u32) -> Screen {
+    let mut screen = Screen::new(scale);
+    screen.app.prefs.flip(Task::Pin);
+    let picture = RgbaImage::from_fn(wide, high, |x, y| image::Rgba([x as u8, y as u8, (x >> 8 << 4 | y >> 8) as u8, 255]));
+    screen.app.draw_on(Taken { picture: Arc::new(picture), at: (1000, 2000), ..Default::default() });
+    screen.settle();
+    screen
+}
+
+impl Screen {
+    fn cover(&self) -> &Cover {
+        self.app.cover.as_ref().unwrap()
+    }
+
+    /// Between dots of the picture that's drawn on.
+    fn drag_on(&mut self, from: (f32, f32), to: (f32, f32)) {
+        let (from, to) = (self.cover().place(&self.ctx, from.0, from.1), self.cover().place(&self.ctx, to.0, to.1));
+        self.drag(from, to);
+    }
+
+    /// Takes it, and says where the pin went.
+    fn finished(&mut self) -> (RgbaImage, (i32, i32)) {
+        self.key(Key::Enter);
+        self.until(|app| app.card.is_some());
+        let at = self.pc.take().into_iter().find_map(|did| if let Did::Pinned(_, _, at) = did { Some(at) } else { None }).unwrap();
+        (self.saved(), at)
+    }
+}
+
+/// Whether it's this part of the picture from `drawing_on`, dot for dot.
+fn is_part(picture: &RgbaImage, area: Box2) -> bool {
+    picture.dimensions() == (area.wide() as u32, area.high() as u32)
+        && picture.enumerate_pixels().all(|(x, y, dot)| {
+            let (x, y) = (x + area.left as u32, y + area.top as u32);
+            dot.0 == [x as u8, y as u8, (x >> 8 << 4 | y >> 8) as u8, 255]
+        })
+}
+
+#[test]
+fn a_crop_gives_those_dots_and_the_pin_goes_where_they_were() {
+    for scale in [1.0, 1.5] {
+        let mut screen = drawing_at(scale, 400, 300);
+        screen.key(Key::C);
+        assert_eq!(screen.cover().frame(), Some(Box2::new(0, 0, 400, 300)));
+        screen.drag_on((50.0, 40.0), (250.0, 160.0));
+        assert!(screen.has("W: 200 H: 120"), "{:?}", screen.words());
+        // By its corner, then all of it, then a key.
+        screen.drag_on((250.0, 160.0), (270.0, 170.0));
+        screen.drag_on((100.0, 100.0), (110.0, 95.0));
+        screen.key(Key::ArrowRight);
+        screen.held = Modifiers::SHIFT;
+        screen.key(Key::ArrowDown);
+        screen.held = Modifiers::NONE;
+        let area = Box2::new(61, 45, 281, 175);
+        assert_eq!(screen.cover().frame(), Some(area));
+        screen.key(Key::Enter);
+        assert_eq!((screen.cover().frame(), screen.cover().crop(), screen.cover().tool()), (None, area, Tool::Square));
+        screen.wait(1.0);
+        assert!(screen.delay > Duration::from_secs(60), "nothing moves any more: {:?}", screen.ctx.repaint_causes());
+        let (saved, at) = screen.finished();
+        assert!(is_part(&saved, area));
+        assert_eq!(at, (1061, 2045));
+    }
+}
+
+#[test]
+fn a_crop_is_taken_by_a_double_click_the_tick_another_tool_or_done() {
+    let area = Box2::new(50, 40, 250, 160);
+    for how in ["double", "tick", "tool", "done"] {
+        let mut screen = drawing_on(400, 300);
+        screen.click(screen.app.tool_for_tests(Tool::Crop));
+        screen.drag_on((50.0, 40.0), (250.0, 160.0));
+        match how {
+            "double" => {
+                screen.point(screen.cover().place(&screen.ctx, 150.0, 100.0));
+                for pressed in [true, false, true, false] {
+                    screen.button(PointerButton::Primary, pressed);
+                }
+            }
+            "tick" => screen.click(screen.app.cell_for_tests("Crop")),
+            "tool" => screen.key(Key::A),
+            _ => {
+                screen.press("Done");
+                screen.until(|app| app.card.is_some());
+                assert!(is_part(&screen.saved(), area));
+                continue;
+            }
+        }
+        assert_eq!((screen.cover().frame(), screen.cover().crop()), (None, area), "{how}");
+        assert_eq!(screen.app.prefs.tool, Tool::Square, "the next shot doesn't start with a crop");
+    }
+}
+
+#[test]
+fn marks_stay_where_they_belong_and_can_still_be_changed_after_a_crop() {
+    let mut screen = drawing_on(400, 300);
+    screen.key(Key::R);
+    screen.drag_on((100.0, 100.0), (200.0, 150.0));
+    screen.key(Key::P);
+    screen.drag_on((220.0, 100.0), (259.5, 139.5));
+    let before = screen.cover().marks().to_vec();
+    screen.key(Key::C);
+    screen.drag_on((80.0, 60.0), (300.0, 200.0));
+    screen.key(Key::Enter);
+    assert_eq!(screen.cover().marks(), before);
+    // One is moved, and another drawn.
+    screen.drag_on((100.0, 125.0), (110.0, 125.0));
+    screen.key(Key::R);
+    screen.drag_on((120.0, 170.0), (180.0, 190.0));
+    assert_eq!((screen.cover().marks().len(), screen.cover().marks()[0].from.round()), (3, pos2(110.0, 100.0)));
+    let (saved, _) = screen.finished();
+    assert_eq!(saved.dimensions(), (220, 140));
+    let red = |x: u32, y: u32| saved.get_pixel(x, y).0 == snap::marks::RED;
+    assert!(red(30, 65) && red(40, 120) && !red(20, 65));
+    // The blocks are made of the dots that were there, not of the cropped ones.
+    let shot = RgbaImage::from_fn(400, 300, |x, y| image::Rgba([x as u8, y as u8, (x >> 8 << 4 | y >> 8) as u8, 255]));
+    let (area, blocks) = snap::effects::patch(&before[1], &shot).unwrap();
+    assert_eq!(saved.get_pixel(area.left as u32 + 3 - 80, area.top as u32 + 3 - 60), blocks.get_pixel(3, 3));
+}
+
+#[test]
+fn a_crop_is_undone_in_turn_with_what_was_drawn_and_can_be_made_wider_again() {
+    let mut screen = drawing_on(400, 300);
+    let (whole, area) = (Box2::new(0, 0, 400, 300), Box2::new(50, 40, 250, 160));
+    screen.key(Key::R);
+    screen.drag_on((100.0, 100.0), (200.0, 150.0));
+    screen.key(Key::C);
+    screen.drag_on((50.0, 40.0), (250.0, 160.0));
+    screen.key(Key::Enter);
+    screen.drag_on((60.0, 50.0), (90.0, 80.0));
+    let mut seen = Vec::new();
+    screen.held = Modifiers::CTRL;
+    for key in [Key::Z, Key::Z, Key::Z, Key::Y, Key::Y, Key::Y] {
+        screen.key(key);
+        seen.push((screen.cover().marks().len(), screen.cover().crop()));
+    }
+    assert_eq!(seen, [(1, area), (1, whole), (0, whole), (1, whole), (1, area), (2, area)]);
+    screen.held = Modifiers::NONE;
+    // Wider than it was, as nothing was thrown away.
+    screen.key(Key::C);
+    assert_eq!(screen.cover().frame(), Some(area));
+    screen.drag_on((250.0, 160.0), (380.0, 290.0));
+    // Undo is about the frame first.
+    screen.held = Modifiers::CTRL;
+    screen.key(Key::Z);
+    assert_eq!((screen.cover().frame(), screen.cover().marks().len()), (Some(area), 2));
+    screen.held = Modifiers::NONE;
+    screen.drag_on((250.0, 160.0), (380.0, 290.0));
+    screen.key(Key::Enter);
+    assert_eq!(screen.cover().crop(), Box2::new(50, 40, 380, 290));
+    assert_eq!(screen.finished().0.dimensions(), (330, 250));
+}
+
+#[test]
+fn escape_leaves_the_crop_and_not_the_picture() {
+    for other in [false, true] {
+        let mut screen = drawing_on(400, 300);
+        let away = |screen: &mut Screen| {
+            if other {
+                screen.button(PointerButton::Secondary, true);
+                screen.button(PointerButton::Secondary, false);
+            } else {
+                screen.key(Key::Escape);
+            }
+        };
+        screen.key(Key::A);
+        screen.key(Key::C);
+        screen.drag_on((50.0, 40.0), (250.0, 160.0));
+        // Halfway through a drag it's only that.
+        let (from, to) = (screen.cover().place(&screen.ctx, 250.0, 160.0), screen.cover().place(&screen.ctx, 300.0, 200.0));
+        screen.pull(from, to);
+        assert_eq!(screen.cover().frame(), Some(Box2::new(50, 40, 300, 200)));
+        away(&mut screen);
+        assert_eq!(screen.cover().frame(), Some(Box2::new(50, 40, 250, 160)));
+        screen.button(PointerButton::Primary, false);
+        away(&mut screen);
+        assert_eq!((screen.cover().frame(), screen.cover().crop(), screen.cover().tool()), (None, Box2::new(0, 0, 400, 300), Tool::Arrow));
+        away(&mut screen);
+        assert!(screen.app.cover.is_none());
+    }
+}
+
+#[test]
+fn a_frame_is_pulled_from_the_very_edge_of_a_picture_as_big_as_the_screen() {
+    let mut screen = drawing_on(1280, 720);
+    screen.key(Key::C);
+    // A little beside it is close enough, and past the edge there's nothing more.
+    for (from, to) in [((-6.0, -6.0), (94.0, 94.0)), ((640.0, 727.0), (640.0, 627.0)), ((1287.0, 300.0), (1400.0, 300.0)), ((1286.0, 400.0), (1206.0, 400.0))] {
+        screen.drag_on(from, to);
+    }
+    let frame = screen.cover().frame().unwrap();
+    assert!((frame.left - 100).abs() < 2 && (frame.top - 100).abs() < 2 && (frame.right - 1200).abs() < 2 && (frame.bottom - 620).abs() < 2, "{frame:?}");
+    screen.drag_on((600.0, 300.0), (2000.0, -900.0));
+    let moved = screen.cover().frame().unwrap();
+    assert_eq!((moved.right, moved.top, moved.wide(), moved.high()), (1280, 0, frame.wide(), frame.high()));
+}
+
+#[test]
+fn a_tiny_picture_can_be_cropped_too() {
+    for (wide, high) in [(1, 1), (2, 1), (9, 7), (1, 300)] {
+        let mut screen = drawing_on(wide, high);
+        screen.key(Key::C);
+        for shape in ["Square", "Four", "Wide", "Same", "Free"] {
+            screen.click(screen.app.cell_for_tests(&format!("Shape({shape})")));
+        }
+        screen.click(screen.app.cell_for_tests("Trim"));
+        screen.drag_on((0.0, 0.0), (30.0, 30.0));
+        screen.drag_on((wide as f32 + 9.0, high as f32 + 9.0), (0.0, 0.0));
+        let frame = screen.cover().frame().unwrap();
+        assert!(!frame.is_empty() && frame.right <= wide as i32 && frame.bottom <= high as i32, "{frame:?}");
+        screen.key(Key::Enter);
+        assert!(is_part(&screen.finished().0, frame));
+    }
+}
+
+#[test]
+fn a_shape_is_kept_while_the_frame_is_pulled() {
+    let mut screen = drawing_on(400, 300);
+    screen.key(Key::C);
+    let size = |screen: &Screen| screen.cover().frame().map(|frame| (frame.wide(), frame.high())).unwrap();
+    for (cell, wanted) in [("Shape(Square)", (300, 300)), ("Shape(Wide)", (400, 225)), ("Shape(Four)", (400, 300)), ("Shape(Same)", (400, 300)), ("Shape(Square)", (300, 300))] {
+        screen.click(screen.app.cell_for_tests(cell));
+        assert_eq!(size(&screen), wanted, "{cell}");
+    }
+    screen.drag_on((350.0, 300.0), (250.0, 220.0));
+    assert_eq!(screen.cover().frame(), Some(Box2::new(50, 0, 270, 220)));
+    // Shift does it for one drag: a square for a new one, and else the shape it has.
+    screen.click(screen.app.cell_for_tests("Shape(Free)"));
+    screen.held = Modifiers::SHIFT;
+    screen.drag_on((300.0, 100.0), (360.0, 120.0));
+    assert_eq!(screen.cover().frame(), Some(Box2::new(300, 100, 360, 160)));
+    screen.held = Modifiers::NONE;
+    screen.drag_on((360.0, 130.0), (330.0, 130.0));
+    screen.held = Modifiers::SHIFT;
+    screen.drag_on((330.0, 160.0), (390.0, 160.0));
+    assert_eq!(size(&screen), (90, 180));
+}
+
+#[test]
+fn plain_edges_are_left_out_but_not_what_is_drawn_on_them() {
+    let mut screen = screen(|_| {});
+    let picture = RgbaImage::from_fn(400, 300, |x, y| image::Rgba(if (100..220).contains(&x) && (60..180).contains(&y) { [x as u8, y as u8, 0, 255] } else { [255; 4] }));
+    screen.app.draw_on(Taken { picture: Arc::new(picture), at: (0, 0), ..Default::default() });
+    screen.settle();
+    screen.key(Key::C);
+    screen.click(screen.app.cell_for_tests("Trim"));
+    assert_eq!(screen.cover().frame(), Some(Box2::new(100, 60, 220, 180)));
+    screen.click(screen.app.cell_for_tests("Trim"));
+    assert!(screen.has("No plain edges"));
+    screen.key(Key::Escape);
+    screen.key(Key::L);
+    screen.drag_on((160.0, 120.0), (300.0, 120.0));
+    screen.key(Key::C);
+    screen.click(screen.app.cell_for_tests("Trim"));
+    let frame = screen.cover().frame().unwrap();
+    assert_eq!((frame.left, frame.top, frame.bottom), (100, 60, 180));
+    assert!((302..306).contains(&frame.right), "{frame:?}");
+}
+
+#[test]
+fn what_was_cropped_off_is_not_in_the_way() {
+    let mut screen = drawing_on(400, 300);
+    screen.key(Key::R);
+    screen.drag_on((300.0, 200.0), (380.0, 280.0));
+    screen.key(Key::C);
+    screen.drag_on((50.0, 40.0), (250.0, 160.0));
+    screen.key(Key::Enter);
+    // Where that mark would be there's nothing now: a click with the other button closes, and doesn't take it away.
+    screen.drag_on((300.0, 200.0), (340.0, 240.0));
+    assert_eq!(screen.cover().marks().len(), 1);
+    screen.point(screen.cover().place(&screen.ctx, 300.0, 240.0));
+    screen.button(PointerButton::Secondary, true);
+    assert!(screen.app.cover.is_none());
+}
+
+#[test]
+fn taking_a_shot_has_no_crop_as_an_area_is_one_already() {
+    let mut screen = screen(|_| {});
+    screen.shoot(Job::Area);
+    screen.key(Key::C);
+    assert_eq!((screen.cover().tool(), screen.cover().frame()), (Tool::Area, None));
+}
+
+#[test]
+fn undo_in_the_middle_of_drawing_takes_that_back() {
+    let mut screen = drawing_on(400, 300);
+    screen.key(Key::R);
+    let (from, to) = (screen.cover().place(&screen.ctx, 100.0, 100.0), screen.cover().place(&screen.ctx, 200.0, 200.0));
+    screen.pull(from, to);
+    screen.held = Modifiers::CTRL;
+    screen.key(Key::Z);
+    screen.button(PointerButton::Primary, false);
+    screen.settle();
+    assert!(screen.cover().marks().is_empty());
 }

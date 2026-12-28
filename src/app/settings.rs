@@ -58,6 +58,19 @@ fn also(words: &str) -> &'static str {
         "Big ones become a JPG" => "file size limit jpeg megabytes",
         "Size of the picture" => "scale smaller resize",
         "Start with Windows" => "startup boot sign in automatically",
+        "What the PC plays" => "sound audio system speakers desktop",
+        "Microphone" => "voice talk audio input",
+        "Frames a second" => "fps rate smooth video recording",
+        "Quality" => "bitrate compression size video recording",
+        "Pointer in recordings" => "cursor mouse arrow video gif",
+        "Ring around each click" => "mouse highlight clicks video gif",
+        "Wait before recording" => "delay timer countdown seconds",
+        "Size of a video" | "Size of a GIF" => "scale smaller resize resolution",
+        "Stop by itself after" => "limit length duration minutes maximum",
+        "Frames a second in a GIF" => "fps rate smooth",
+        "Quality of a GIF" => "colours compression size",
+        "Go to the top first" => "scrolling page long start",
+        "Stop at a height of" => "scrolling page long limit maximum pixels",
         "A click on the icon" => "tray taskbar mouse",
         "Copies also go to Clips" => "clipboard history private",
         "Sounds" => "volume mute noise audio",
@@ -304,8 +317,8 @@ fn tiles<T: Copy + PartialEq, const N: usize>(stack: &mut Stack, caption: &str, 
     pressed
 }
 
-const PAGES: [(Section, &str); 5] =
-    [(Section::Capture, "Taking a shot"), (Section::After, "After a shot"), (Section::Files, "Files"), (Section::Keys, "Keys"), (Section::General, "General")];
+const PAGES: [(Section, &str); 6] =
+    [(Section::Capture, "Taking a shot"), (Section::Record, "Recording"), (Section::After, "After a shot"), (Section::Files, "Files"), (Section::Keys, "Keys"), (Section::General, "General")];
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &egui::Ui, room: Rect, section: Section) {
@@ -382,6 +395,7 @@ impl App {
         match section {
             Section::After => self.after_page(stack),
             Section::Capture => self.capture_page(stack),
+            Section::Record => self.record_page(stack),
             Section::Files => self.files_page(stack),
             Section::Keys => self.keys_page(stack),
             _ => self.general_page(stack),
@@ -392,6 +406,7 @@ impl App {
         match section {
             Section::After => self.after_more(stack),
             Section::Capture => self.capture_more(stack),
+            Section::Record => self.record_more(stack),
             Section::Files => self.files_more(stack),
             _ => self.general_more(stack),
         }
@@ -504,6 +519,45 @@ impl App {
                 &[(None, "Off"), (Some((1920, 1080)), "1920 x 1080"), (Some((1280, 720)), "1280 x 720"), (Some((1080, 1080)), "1080 x 1080")],
                 &mut self.prefs.fixed,
             );
+        });
+    }
+
+    // ------------------------------------------------------------ recording
+
+    fn record_page(&mut self, stack: &mut Stack) {
+        if stack.found.is_none() {
+            let rect = stack.place(168.0);
+            self.little_film(stack.ui, rect);
+        }
+        stack.rows("What’s recorded", |rows| {
+            rows.switch(Icon::Speaker, BLUE, "What the PC plays", &mut self.prefs.film_sound);
+            rows.switch(Icon::Mic, PINK, "Microphone", &mut self.prefs.film_mic);
+            rows.switch(Icon::Pointer, LEAF, "Pointer in recordings", &mut self.prefs.film_pointer);
+            rows.off = !self.prefs.film_pointer;
+            rows.switch(Icon::Clicks, ORANGE, "Ring around each click", &mut self.prefs.film_clicks);
+            rows.off = false;
+            rows.choose(Icon::Timer, TEAL, "Wait before recording", &[(0, "Off"), (3, "3 s"), (5, "5 s"), (10, "10 s")], &mut self.prefs.film_wait);
+        });
+        stack.rows("Video", |rows| {
+            rows.choose(Icon::Cam, RED, "Frames a second", &[(15, "15"), (30, "30"), (60, "60"), (120, "120")], &mut self.prefs.film_rate);
+            rows.choose(Icon::Contrast, VIOLET, "Quality", &[(40, "Small file"), (70, "Good"), (95, "Best")], &mut self.prefs.film_quality);
+        });
+        stack.rows("GIF", |rows| {
+            rows.choose(Icon::Gif, VIOLET, "Frames a second in a GIF", &[(10, "10"), (15, "15"), (20, "20"), (30, "30")], &mut self.prefs.gif_rate);
+            rows.choose(Icon::Palette, ORANGE, "Quality of a GIF", &[(40, "Small file"), (80, "Good"), (100, "Best")], &mut self.prefs.gif_quality);
+        });
+    }
+
+    fn record_more(&mut self, stack: &mut Stack) {
+        const SIZES: [(u32, &str); 4] = [(100, "100%"), (75, "75%"), (50, "50%"), (25, "25%")];
+        stack.rows("More about recording", |rows| {
+            rows.choose(Icon::Cam, RED, "Size of a video", &SIZES, &mut self.prefs.film_scale);
+            rows.choose(Icon::Gif, VIOLET, "Size of a GIF", &SIZES, &mut self.prefs.gif_scale);
+            rows.choose(Icon::Clock, GREY, "Stop by itself after", &[(0, "Never"), (1, "1 min"), (5, "5 min"), (15, "15 min"), (60, "1 hour")], &mut self.prefs.film_most);
+        });
+        stack.rows("Scrolling shots", |rows| {
+            rows.switch(Icon::Up, BLUE, "Go to the top first", &mut self.prefs.scroll_top);
+            rows.choose(Icon::Tall, TEAL, "Stop at a height of", &[(10_000, "10,000"), (20_000, "20,000"), (40_000, "40,000")], &mut self.prefs.scroll_most);
         });
     }
 
@@ -774,17 +828,21 @@ impl App {
         stack.rows("What you hear", |rows| {
             let mut on = self.prefs.sounds > 0;
             if rows.switch(Icon::Speaker, PINK, "Sounds", &mut on) {
-                self.prefs.sounds = if on { self.prefs.loud.clamp(5, 100) } else { 0 };
+                // All of them, and the shutter can be left on by itself.
+                (self.prefs.sounds, self.prefs.shutter) = (if on { self.prefs.loud.clamp(5, 100) } else { 0 }, on);
             }
-            rows.off = !on;
-            let (volume, heard) = rows.volume("Volume", if on { self.prefs.sounds } else { self.prefs.loud });
+            rows.switch(Icon::Photo, BLUE, "Shutter when a shot is taken", &mut self.prefs.shutter);
+            rows.off = !on && !self.prefs.shutter;
+            let (volume, heard) = rows.volume("Volume", self.prefs.loud);
             if let Some(volume) = volume {
-                (self.prefs.sounds, self.prefs.loud) = (volume, volume);
+                self.prefs.loud = volume;
+                if on {
+                    self.prefs.sounds = volume;
+                }
             }
             if heard {
-                Sound::play_in_turn(&[Sound::Shot, Sound::Copy, Sound::Pin, Sound::Gone, Sound::Done], self.prefs.sounds);
+                Sound::play_in_turn(if on { &[Sound::Shot, Sound::Copy, Sound::Pin, Sound::Gone, Sound::Done] } else { &[Sound::Shot] }, self.prefs.loud);
             }
-            rows.switch(Icon::Photo, BLUE, "Shutter when a shot is taken", &mut self.prefs.shot_sound);
         });
         stack.rows("Text and colours", |rows| {
             rows.switch(Icon::Lens, ORANGE, "Find shots by their text", &mut self.prefs.find_words);
@@ -801,6 +859,7 @@ impl App {
                 motion::settle(self.prefs.still);
             }
             if rows.button(Icon::Photos, VIOLET, "Forget the list, keep the files", "Forget") {
+                self.drop_stills(|_| true);
                 self.shots.all.clear();
                 match self.shots.keep() {
                     Ok(()) => self.say("Forgotten"),
