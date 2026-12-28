@@ -6,8 +6,6 @@
 - **Print Screen,** then drag an area or click a window.
 - **Draw on it** first or afterwards: arrows, boxes, text, numbers, blur and more.
 - **You choose what happens next:** copied, saved, both, or it asks.
-- **Record** a video or a GIF of any part of the screen, with sound if you like.
-- **Scrolling shots** turn a long page into one picture, and any shot can be cropped.
 - **Read the text** in a picture, or pick a colour off the screen.
 
 <p align="center"><img src="docs/taking.webp" width="100%" align="top" alt="Take it: Drag, or click a window"><img src="docs/drawing.webp" width="100%" align="top" alt="Draw on it: Arrows, steps, highlights and blur, before it's even saved"></p>
