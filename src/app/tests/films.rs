@@ -236,3 +236,23 @@ fn two_clicks_take_the_area_that_waits() {
     screen.until(|app| app.card.is_some());
     assert_eq!(screen.saved().dimensions(), (401, 221));
 }
+
+#[test]
+fn a_recording_is_kept_when_something_else_stops_snap() {
+    let mut screen = filming(Job::Film, |_| {});
+    let (done, over) = mpsc::channel();
+    screen.app.tell.send(News::Leave(done)).unwrap();
+    screen.app.take_events();
+    // From here on it may be gone at any moment.
+    assert!(over.try_recv().is_ok());
+    let again = Shots::load(screen.folder.join("shots.json"));
+    assert!(again.all.len() == 1 && again.all[0].is_film() && again.all[0].file.exists());
+    // The same for a shot that's still being drawn on.
+    let mut screen = super::screen(|prefs| prefs.flip(Task::Draw));
+    screen.shoot(Job::Screen);
+    screen.until(|app| app.cover.as_ref().is_some_and(|cover| cover.taken.is_some()));
+    let (done, over) = mpsc::channel();
+    screen.app.tell.send(News::Leave(done)).unwrap();
+    screen.app.take_events();
+    assert!(over.try_recv().is_ok() && Shots::load(screen.folder.join("shots.json")).all.len() == 1);
+}

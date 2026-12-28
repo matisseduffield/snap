@@ -81,7 +81,7 @@ impl App {
             }
         }
         let row = Rect::from_min_size(area.min + vec2(0.0, 2.0 * (TILE + GAP)), vec2(area.width(), SHOTS));
-        let last: Vec<Shot> = self.shots.all.iter().take(3).cloned().collect();
+        let last: Vec<Shot> = self.shots.all.iter().filter(|shot| !shot.gone).take(3).cloned().collect();
         let wide = (row.width() - 2.0 * GAP) / 3.0;
         for at in 0..3 {
             let rect = Rect::from_min_size(row.min + vec2(at as f32 * (wide + GAP), 0.0), vec2(wide, SHOTS));
@@ -119,7 +119,10 @@ impl App {
         let ctx = ui.ctx();
         // A recording has a small picture of its own, and is played rather than drawn on.
         let mut wishes = if shot.is_film() { vec![Wish::Play, Wish::Copy] } else { wishes.to_vec() };
-        if rect.width() > 150.0 && self.linked() {
+        if shot.gone {
+            wishes.clear();
+        }
+        if rect.width() > 150.0 && self.linked() && (!shot.gone || shot.good_link(self.now()).is_some()) {
             wishes.push(Wish::Link);
         }
         let id = Id::unique(("small shot", &shot.file));
@@ -127,7 +130,10 @@ impl App {
         let painter = ui.painter();
         painter.rect_filled(rect, round(10.0), CARD);
         let from = if shot.is_film() { shot.still.as_ref() } else { Some(&shot.file) };
-        if let Some(picture) = from.and_then(|file| self.thumb(file)) {
+        if shot.gone {
+            // There's no picture any more, only what's online.
+            draw(painter, rect.center(), Icon::Link, 20.0, 1.5, white(60));
+        } else if let Some(picture) = from.and_then(|file| self.thumb(file)) {
             cover(painter, rect, round(10.0), &picture, Color32::WHITE);
         }
         painter.rect_stroke(rect, round(10.0), Stroke::new(1.0, white(22)), egui::StrokeKind::Inside);
@@ -199,6 +205,7 @@ impl App {
                 Choice::Update => {
                     self.updates.get();
                     self.page = Page::News;
+                    platform::left_menu();
                 }
                 Choice::Everything => self.start(Job::Everything, false),
                 Choice::Again => self.start(Job::Again, false),

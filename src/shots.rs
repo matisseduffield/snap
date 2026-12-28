@@ -22,6 +22,8 @@ pub struct Shot {
     pub link: String,
     pub undo: String,
     pub ends: u64,
+    /// There's no file any more, or there never was. It's only here so that its link can still be taken offline.
+    pub gone: bool,
 }
 
 impl Shot {
@@ -63,29 +65,83 @@ pub struct Shots {
     file: PathBuf,
     /// The newest first.
     pub all: Vec<Shot>,
+    /// There's a list, but it couldn't be read yet.
+    unread: bool,
 }
 
 impl Shots {
     pub fn load(file: PathBuf) -> Self {
-        // One that makes no sense doesn't take the others with it.
-        let all = disk::read(&file).and_then(|bytes| serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).map_err(|_| disk::set_aside(&file)).ok()).unwrap_or_default();
-        Self { file, all: all.into_iter().filter_map(|shot| serde_json::from_value(shot).ok()).collect() }
+        let all = Self::read(&file);
+        Self { file, unread: all.is_err(), all: all.unwrap_or_default() }
     }
 
-    pub fn keep(&self) -> Result<(), String> {
+    fn read(file: &Path) -> std::io::Result<Vec<Shot>> {
+        let Some(bytes) = disk::read(file)? else { return Ok(Vec::new()) };
+        // One that makes no sense doesn't take the others with it.
+        let all = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes).map_err(|_| disk::set_aside(file)).unwrap_or_default();
+        Ok(all.into_iter().filter_map(|shot| serde_json::from_value(shot).ok()).collect())
+    }
+
+    /// Tries again if the list couldn't be read before. What was added since then stays. Gives back whether all of it is there now.
+    pub fn catch_up(&mut self) -> bool {
+        if self.unread
+            && disk::opens(&self.file)
+            && let Ok(old) = Self::read(&self.file)
+        {
+            self.unread = false;
+            for shot in std::mem::replace(&mut self.all, old).into_iter().rev() {
+                self.put(shot);
+            }
+        }
+        !self.unread
+    }
+
+    pub fn keep(&mut self) -> Result<(), String> {
+        if !self.catch_up() {
+            return Err("The list of shots can’t be opened right now".into());
+        }
         disk::write(&self.file, &serde_json::to_vec(&self.all).map_err(|e| e.to_string())?)
     }
 
     pub fn add(&mut self, shot: Shot) -> Result<(), String> {
-        self.all.retain(|other| other.file != shot.file);
-        self.all.insert(0, shot);
-        self.all.truncate(MOST);
+        self.put(shot);
         self.keep()
     }
 
-    /// Their files are gone, so they're forgotten.
-    pub fn forget(&mut self, gone: &[PathBuf]) {
-        self.all.retain(|shot| !gone.contains(&shot.file));
+    fn put(&mut self, shot: Shot) {
+        let now = shot.at;
+        self.forget(|other| other.file == shot.file, now);
+        // One that's still online goes by another name now that the file is another shot's.
+        while let Some(at) = self.all.iter().position(|other| other.file == shot.file) {
+            self.all[at].file = self.no_file(&shot.name(), now);
+        }
+        self.all.insert(0, shot);
+        if self.all.len() > MOST {
+            let old: Vec<PathBuf> = self.all[MOST..].iter().filter(|shot| !shot.gone).map(|shot| shot.file.clone()).collect();
+            self.forget(|shot| old.contains(&shot.file), now);
+        }
+    }
+
+    /// What one without a file goes by in the list.
+    pub fn no_file(&self, name: &str, at: u64) -> PathBuf {
+        let free = (1..).map(|n| PathBuf::from(format!("{at}-{n}")).join(name)).find(|file| self.all.iter().all(|other| other.file != *file));
+        free.expect("there's always another number")
+    }
+
+    /// Those that nothing's left of. One that's still online stays without its picture, or nobody could take it away from there any more.
+    /// Gives back how many those are.
+    pub fn forget(&mut self, which: impl Fn(&Shot) -> bool, now: u64) -> usize {
+        let mut stay = 0;
+        self.all.retain_mut(|shot| {
+            if !which(shot) {
+                return true;
+            }
+            (shot.gone, shot.still) = (true, None);
+            shot.words.clear();
+            stay += usize::from(shot.can_undo(now));
+            shot.can_undo(now)
+        });
+        stay
     }
 }
 
@@ -136,8 +192,32 @@ mod tests {
         let mut again = Shots::load(folder.join("shots.json"));
         assert_eq!(again.all.iter().map(Shot::name).collect::<Vec<_>>(), ["a", "b"]);
         assert!(again.all[0].has("LEVER paint") && !again.all[0].has("lever right"));
-        again.forget(&gone(vec!["a".into(), "b".into()], |file| file != Path::new("a")));
+        let gone = gone(vec!["a".into(), "b".into()], |file| file != Path::new("a"));
+        again.forget(|shot| gone.contains(&shot.file), 0);
         assert_eq!(again.all.iter().map(Shot::name).collect::<Vec<_>>(), ["b"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_is_still_online_stays_until_it_ends() {
+        let folder = std::env::temp_dir().join(format!("snap-shots-online-{}", std::process::id()));
+        let mut shots = Shots::load(folder.join("shots.json"));
+        let online = |file: &str, ends| Shot { file: file.into(), at: 50, link: "https://i.example/a.png".into(), undo: "imgur:a7".into(), ends, ..Default::default() };
+        for shot in [online("a", 0), online("b", 100), Shot { file: "c".into(), link: "https://i.example/c.png".into(), ..Default::default() }] {
+            shots.add(shot).unwrap();
+        }
+        // Another shot gets the name of one that's online: both are there.
+        shots.add(Shot { file: "a".into(), at: 60, ..Default::default() }).unwrap();
+        assert_eq!(shots.all.iter().map(|shot| (shot.name(), shot.gone, shot.can_undo(60))).collect::<Vec<_>>(), [("a".into(), false, false), ("c".into(), false, false), ("b".into(), false, true), ("a".into(), true, true)]);
+        assert_ne!(shots.all[0].file, shots.all[3].file);
+        assert_eq!(shots.forget(|_| true, 99), 2);
+        assert_eq!(shots.forget(|_| true, 100), 1);
+        assert_eq!(shots.all.len(), 1);
+        // The list can be as long as it wants to be, but nothing that's online falls off its end.
+        shots.all.extend((0..MOST).map(|n| Shot { file: n.to_string().into(), ..Default::default() }));
+        shots.all.push(online("last", 0));
+        shots.add(Shot { file: "new".into(), at: 60, ..Default::default() }).unwrap();
+        assert_eq!((shots.all.len(), shots.all.last().unwrap().name()), (MOST + 1, "last".into()));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

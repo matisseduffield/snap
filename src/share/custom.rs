@@ -2,7 +2,7 @@
 //! Such a file is only read for where a picture goes and where its link is in the answer. Nothing in it is ever run.
 //! Written from the description at getsharex.com/docs/custom-uploader.
 
-use super::web::{Answer, Ask, address, escape, form, kind_of};
+use super::web::{Answer, Ask, address, escape, form, kind_of, whole};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -78,7 +78,7 @@ impl Known<'_> {
             "random" if !with.is_empty() => with[usize::from_str_radix(&super::web::chance()[..8], 16).unwrap_or_default() % with.len()].clone(),
             "base64" => base64(first.as_bytes()),
             "response" => answer()?.0.words(),
-            "responseurl" => answer()?.0.header("location").unwrap_or(answer()?.1).to_owned(),
+            "responseurl" => answer().map(|(answer, asked)| answer.header("location").map_or(asked.to_owned(), |to| whole(asked, to)))?,
             "header" => answer()?.0.header(first).unwrap_or_default().to_owned(),
             "json" => {
                 let (all, path) = if let [text, path, ..] = with { (serde_json::from_str(text).unwrap_or_default(), path.as_str()) } else { (answer()?.0.json(), first) };
@@ -290,6 +290,25 @@ mod tests {
             assert_eq!(known.fill(words).unwrap(), want, "{words}");
         }
         assert_eq!([&b""[..], b"a", b"ab", b"abc"].map(base64), ["", "YQ==", "YWI=", "YWJj"]);
+    }
+
+    #[test]
+    fn a_link_that_says_only_where_on_the_same_place_is_made_whole() {
+        let custom = Custom { url: "https://up.example:8443/api/new".into(), link: "{responseurl}".into(), ..Default::default() };
+        let of = |asked: &str, to: &str| custom.answer(asked, "a.png", &Answer { status: 303, headers: vec![("Location".into(), to.into())], ..Default::default() }).unwrap().0;
+        for (to, want) in [
+            ("/abc.png", "https://up.example:8443/abc.png"),
+            ("//pics.example/abc.png", "https://pics.example/abc.png"),
+            ("abc.png?a=1", "https://up.example:8443/api/abc.png?a=1"),
+            ("?id=7", "https://up.example:8443/api/new?id=7"),
+            ("/see?of=https://b.example/", "https://up.example:8443/see?of=https://b.example/"),
+            ("https://pics.example/abc.png", "https://pics.example/abc.png"),
+        ] {
+            assert_eq!(of("https://up.example:8443/api/new?to=/a/b", to), want, "{to}");
+        }
+        assert_eq!(of("https://up.example", "abc.png"), "https://up.example/abc.png");
+        assert_eq!(of("https://up.example?a=1", "/abc.png"), "https://up.example/abc.png");
+        assert!(custom.answer("https://up.example/", "a.png", &Answer { status: 303, headers: vec![("Location".into(), "file:///c:/a.exe".into())], ..Default::default() }).is_err());
     }
 
     const NEW: &str = r#"{"Version": "17.0.0", "Name": "Made up", "DestinationType": "ImageUploader, FileUploader", "RequestMethod": "POST", "RequestURL": "https://up.example/api",

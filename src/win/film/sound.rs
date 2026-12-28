@@ -87,7 +87,8 @@ impl Ear {
                 let long = Duration::from_secs_f64(f64::from(many) / f64::from(self.shape.rate));
                 let then = Duration::from_nanos(when.saturating_mul(100));
                 let sure = !is(AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) && then <= now + Duration::from_millis(100) && now.saturating_sub(then) < Duration::from_secs(5);
-                let clock = lock(clock);
+                let mut clock = lock(clock);
+                clock.look(now);
                 // What's from before the start or from a pause is left out.
                 if let Some(at) = clock.at(if sure { then } else { now.saturating_sub(long) }) {
                     track.put(sure.then(|| at.as_secs_f64() * f64::from(RATE)), &new);
@@ -166,7 +167,7 @@ pub(super) fn listen(shared: &Shared, sound: bool, mic: bool, send: &mpsc::Sende
                 return;
             }
         } else {
-            let long = lock(&shared.clock).long(now());
+            let long = lock(&shared.clock).so_far(now());
             pass(&mut mixer, pairs(long.saturating_sub(LATE)));
         }
         std::thread::sleep(Duration::from_millis(15));

@@ -33,7 +33,11 @@ impl Screen {
 
     pub fn on(pc: MadeUp, scale: f32) -> Self {
         static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let folder = std::env::temp_dir().join(format!("snap-app-{}-{}", std::process::id(), MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        Self::at(pc, scale, std::env::temp_dir().join(format!("snap-app-{}-{}", std::process::id(), MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed))))
+    }
+
+    /// With what's in this folder already.
+    pub fn at(pc: MadeUp, scale: f32, folder: PathBuf) -> Self {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(scale);
         look::style(&ctx);
@@ -90,7 +94,7 @@ impl Screen {
         match () {
             () if self.app.cover.is_some() => vec2(self.pc.grab.picture.width() as f32, self.pc.grab.picture.height() as f32) / self.ctx.pixels_per_point(),
             () if self.app.card.is_some() => self.app.card_size(),
-            () if self.app.panel.is_some() => WINDOW,
+            () if self.app.panel.is_some() => self.app.window_size(&self.ctx),
             () if self.app.film.is_some() && !self.app.open => self.app.film_room(),
             () => self.app.whole(),
         }
@@ -200,6 +204,17 @@ impl Drop for Screen {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.folder);
         let _ = std::fs::remove_dir_all(&self.pc.folder);
+    }
+}
+
+/// Makes a file that's there impossible to read, until what comes back is called.
+fn hold(file: &Path) -> impl FnOnce() + use<> {
+    let (file, aside) = (file.to_owned(), file.with_extension("held"));
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    move || {
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
     }
 }
 

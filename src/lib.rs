@@ -12,6 +12,7 @@ pub mod machine;
 pub mod marks;
 pub mod names;
 pub mod prefs;
+pub mod reading;
 pub mod scroll;
 pub mod share;
 pub mod shots;

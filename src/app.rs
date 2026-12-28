@@ -24,7 +24,7 @@ use snap::{
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, Weak, mpsc},
     time::{Duration, Instant},
 };
 
@@ -120,6 +120,10 @@ enum News {
     Pressed(Job, usize, Option<Combo>),
     Folder(Option<PathBuf>),
     Said(Result<&'static str, String>),
+    /// It's time for another look at the settings and the list, and this is how long the last wait was.
+    Again(Duration),
+    /// Something else wants Snap to stop, and hears from here when nothing would be lost any more.
+    Leave(mpsc::Sender<()>),
     /// It didn't get to the end of what it was doing.
     Broke,
 }
@@ -129,6 +133,8 @@ struct Toast { words: String, bad: bool, since: Instant }
 pub struct App {
     ctx: egui::Context,
     window: Window,
+    /// How much of the screen the settings can have, in its own dots. None if that isn't known.
+    room: fn(Window) -> Option<(i32, i32)>,
     folder: PathBuf,
     machine: Arc<dyn Machine>,
     events: mpsc::Receiver<Event>,
@@ -137,6 +143,8 @@ pub struct App {
     /// Held by everything that's saving a shot right now.
     saving: Arc<()>,
     prefs: Prefs,
+    /// There are settings, but they couldn't be read yet.
+    unread: bool,
     shots: Shots,
     /// Each with when it was last wanted, counted by `wanted`.
     thumbs: HashMap<PathBuf, (Option<TextureHandle>, u64)>,
@@ -165,8 +173,10 @@ pub struct App {
     resume: Option<window::Panel>,
     toast: Option<Toast>,
     along: bool,
-    /// Those that a link is being made for.
-    sending: Vec<PathBuf>,
+    /// Those that a link is being made for, with their files if they have one.
+    sending: Vec<(Arc<RgbaImage>, Option<PathBuf>)>,
+    /// Those that were never saved but have a link: a picture that's still around somewhere, and what the list says of it.
+    loose: Vec<(Weak<RgbaImage>, Shot)>,
 
     unseen: bool,
     hushed: bool,
@@ -222,12 +232,24 @@ impl App {
         if !app.machine.pretends() {
             app.updates = notice::begin(&cc.egui_ctx, NAME, VERSION, &["settings.json", "shots.json", "places.key"]);
         }
+        app.read_later(Duration::from_secs(5));
         platform::set_anchor(app.prefs.anchor);
         platform::set_icon(tray_picture(false), NAME.into());
         let waker = cc.egui_ctx.clone();
         platform::start_shell(window, move |event| {
             let _ = tell.send(event);
             waker.request_repaint();
+        });
+        let (tell, waker) = (app.tell.clone(), cc.egui_ctx.clone());
+        popup::ending::before_leaving(move || {
+            // There's nothing to finish once a new version takes over.
+            if !platform::is_aside() {
+                let (done, over) = mpsc::channel();
+                let _ = tell.send(News::Leave(done));
+                waker.request_repaint();
+                // A little longer than `finish` ever takes.
+                let _ = over.recv_timeout(Duration::from_secs(75));
+            }
         });
         app.hear();
         if quietly {
@@ -238,7 +260,7 @@ impl App {
             (app.unseen, app.open) = (false, true);
             // Windows may have given the focus to nobody.
             platform::watch();
-            app.look_after_shots();
+            app.look_outside();
             motion::begin(&cc.egui_ctx, opening());
         }
         app
@@ -246,12 +268,15 @@ impl App {
 
     fn with(ctx: egui::Context, window: Window, folder: PathBuf, machine: Arc<dyn Machine>, events: mpsc::Receiver<Event>) -> Self {
         let (tell, news) = mpsc::channel();
+        let prefs = Prefs::load(&folder.join("settings.json"));
         Self {
+            unread: prefs.is_err(),
             updates: notice::asleep(NAME, VERSION, &folder),
             without_keys: false,
             ctx,
             window,
-            prefs: Prefs::load(&folder.join("settings.json")),
+            room: Window::room,
+            prefs: prefs.unwrap_or_default(),
             shots: Shots::load(folder.join("shots.json")),
             folder,
             machine,
@@ -264,6 +289,7 @@ impl App {
             heard: HashMap::new(),
             asking: None,
             sending: Vec::new(),
+            loose: Vec::new(),
             picking: false,
             page: Page::Main,
             drawn: Page::Main,
@@ -365,7 +391,7 @@ impl App {
         let cut = match job {
             Job::Screen => Some(grab.screen(grab.pointer.0, grab.pointer.1)),
             Job::Everything => Some(whole),
-            Job::Window if !self.picking => grab.front.or_else(|| grab.panes.iter().find(|pane| !pane.part).map(|pane| pane.area)).map(|area| area.meet(whole)),
+            Job::Window if !self.picking => grab.front.map_or_else(|| grab.panes.iter().filter(|pane| !pane.part).find_map(|pane| grab.seen(pane.area)), |front| grab.seen(front)),
             Job::Again => self.prefs.last.map(|area| area.moved(-grab.origin.0, -grab.origin.1).meet(whole)),
             _ => None,
         };
@@ -499,8 +525,9 @@ impl App {
     fn carried(&mut self, mut taken: Taken, mut done: Done, first: bool) {
         let asks = self.prefs.asks();
         let note = taken.note.take();
-        if let Some(shot) = done.shot.take() {
+        if let Some(mut shot) = done.shot.take() {
             let file = shot.file.clone();
+            self.take_link(&taken.picture, &mut shot);
             if let Err(why) = self.shots.add(shot) {
                 done.wrong.get_or_insert(why);
             }
@@ -630,8 +657,7 @@ impl App {
                 }
                 News::Gone(files) if files.is_empty() => {}
                 News::Gone(files) => {
-                    self.drop_stills(|shot| files.contains(&shot.file));
-                    self.shots.forget(&files);
+                    self.forget(|shot| files.contains(&shot.file));
                     let _ = self.shots.keep();
                 }
                 News::Thumb(file, picture) => {
@@ -671,6 +697,10 @@ impl App {
                         self.keep_prefs();
                     }
                 }
+                News::Again(wait) => {
+                    self.catch_up();
+                    self.read_later(wait * 2);
+                }
                 News::Broke => {
                     self.busy = None;
                     self.film_broke();
@@ -678,6 +708,12 @@ impl App {
                         self.hear();
                     }
                     let _ = self.tell.send(News::Said(Err("Something went wrong".into())));
+                }
+                News::Leave(done) => {
+                    // A shot that's being drawn on is kept as well.
+                    self.make_room();
+                    self.wind_up();
+                    let _ = done.send(());
                 }
                 News::Said(Ok(words)) => {
                     self.sound(Sound::Copy);
@@ -781,11 +817,15 @@ impl App {
         None
     }
 
-    /// On the side, as a drive that's asleep or far away takes its time to answer.
-    fn look_after_shots(&mut self) {
+    /// What may have changed while nothing was open. The files on the side, as a drive that's asleep or far away takes its time to answer.
+    fn look_outside(&mut self) {
+        self.catch_up();
+        self.along = self.machine.starts_along();
         // What couldn't be opened gets another chance.
         self.thumbs.retain(|_, (picture, _)| picture.is_some());
-        let files: Vec<PathBuf> = self.shots.all.iter().map(|shot| shot.file.clone()).collect();
+        // Those that were only here for their link go once it has ended.
+        self.forget(|shot| shot.gone);
+        let files: Vec<PathBuf> = self.shots.all.iter().filter(|shot| !shot.gone).map(|shot| shot.file.clone()).collect();
         if !files.is_empty() {
             self.aside(move |_| News::Gone(snap::shots::gone(files, |file| file.exists())));
         }
@@ -814,10 +854,7 @@ impl App {
                     (self.hushed, self.unseen, self.open, self.toast) = (false, true, true, None);
                     (self.opened, self.had_focus, self.size) = (Instant::now(), false, Vec2::ZERO);
                     self.leaving = false;
-                    if !self.machine.pretends() {
-                        self.along = platform::starts_with_windows();
-                    }
-                    self.look_after_shots();
+                    self.look_outside();
                     let here = platform::anchor();
                     if self.prefs.anchor != here {
                         self.prefs.anchor = here;
@@ -871,10 +908,39 @@ impl App {
         }
     }
 
+    /// Settings and shots that couldn't be read when Snap was started, as something else had them open. Until they can be, nothing is
+    /// saved over them. What was changed in the meantime stays.
+    fn catch_up(&mut self) {
+        self.shots.catch_up();
+        let file = self.folder.join("settings.json");
+        if self.unread
+            && snap::disk::opens(&file)
+            && let Ok(old) = Prefs::load(&file)
+        {
+            (self.prefs, self.unread) = (self.prefs.over(old), false);
+            platform::set_anchor(self.prefs.anchor);
+            self.hear();
+        }
+    }
+
+    /// Looks again after a while, and then after a longer one, for some minutes.
+    fn read_later(&mut self, wait: Duration) {
+        if (self.unread || !self.shots.catch_up()) && wait < Duration::from_secs(600) {
+            self.aside(move |_| {
+                std::thread::sleep(wait);
+                News::Again(wait)
+            });
+        }
+    }
+
     fn keep_prefs(&mut self) {
         // A new version that's starting has the files to itself.
         if platform::is_aside() {
             return;
+        }
+        self.catch_up();
+        if self.unread {
+            return self.say_bad("Not saved. Your settings can’t be opened right now");
         }
         if let Err(why) = self.prefs.save(&self.folder.join("settings.json")) {
             self.say_bad(format!("Not saved. {why}"));
@@ -927,7 +993,7 @@ impl App {
         if self.panel.is_some() {
             self.draw_window(ui);
             if self.panel.is_some() {
-                let size = (WINDOW * ctx.pixels_per_point()).round();
+                let size = (self.window_size(&ctx) * ctx.pixels_per_point()).round();
                 self.window.centre((size.x as i32, size.y as i32));
             }
             return;
@@ -1003,6 +1069,12 @@ impl App {
         if !self.hushed {
             self.window.place(Some((size.x as i32, size.y as i32)));
         }
+    }
+
+    /// How big the settings are. On a low screen they're as high as fits there, or their lower end couldn't be reached.
+    fn window_size(&self, ctx: &egui::Context) -> Vec2 {
+        let dot = ctx.pixels_per_point();
+        (self.room)(self.window).map_or(WINDOW, |(wide, high)| WINDOW.min(vec2(wide as f32, high as f32) / dot))
     }
 
     fn draw_toast(&mut self, ui: &egui::Ui, area: Rect) {
@@ -1091,21 +1163,17 @@ impl App {
     fn open_window(&mut self, section: window::Section) {
         self.panel = Some(window::Panel::at(section));
         (self.page, self.open, self.toast) = (Page::Main, true, None);
-        self.look_after_shots();
+        self.look_outside();
         self.window.spread();
         self.size = Vec2::ZERO;
         self.ctx.request_repaint();
     }
 
     fn flip_along(&mut self) {
-        if self.machine.pretends() {
-            self.along = !self.along;
-            return;
-        }
-        if platform::set_starts_with_windows(!self.along).is_err() {
+        if self.machine.start_along(!self.along).is_err() {
             self.say_bad("Windows refused that");
         }
-        self.along = platform::starts_with_windows();
+        self.along = self.machine.starts_along();
     }
 
     /// Lets a shot that's being saved get to the disk, unless that takes forever.
@@ -1120,10 +1188,15 @@ impl App {
     }
 
     fn quit(&mut self) {
+        self.wind_up();
+        platform::leave()
+    }
+
+    /// Everything that would be lost if it stopped right now gets to the disk.
+    fn wind_up(&mut self) {
         self.window.hide();
         self.finish_film();
         self.finish();
-        platform::leave()
     }
 
     /// Where shots are saved.

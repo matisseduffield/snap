@@ -158,7 +158,7 @@ impl Cover {
             to.push(Step { marks: std::mem::replace(&mut self.marks, step.marks), crop: std::mem::replace(&mut self.crop, step.crop) });
             self.frame = self.frame.map(|_| Frame::of(self.crop));
             self.chosen = None;
-            self.patch_all(ctx);
+            self.patch(ctx);
         }
     }
 
@@ -167,20 +167,16 @@ impl Cover {
         self.frame.is_some_and(|frame| frame.area != self.crop)
     }
 
-    fn patch_all(&mut self, ctx: &egui::Context) {
-        self.patches = self.marks.iter().map(|mark| bake::patch(ctx, mark, &self.grab.picture)).collect();
-    }
-
-    fn patch(&mut self, ctx: &egui::Context, at: usize) {
-        self.patches.resize(self.marks.len(), None);
-        self.patches[at] = bake::patch(ctx, &self.marks[at], &self.grab.picture);
+    /// After a mark has changed: an effect that lies over it changes with it.
+    fn patch(&mut self, ctx: &egui::Context) {
+        self.patches = bake::patches(ctx, &self.grab.picture, &self.marks, &self.patches);
     }
 
     fn remove(&mut self, ctx: &egui::Context, at: usize) {
         self.note();
         self.marks.remove(at);
         (self.chosen, self.typing) = (None, None);
-        self.patch_all(ctx);
+        self.patch(ctx);
     }
 
     fn stop_typing(&mut self) {
@@ -587,7 +583,7 @@ impl App {
         let aims = (cover.tool.is_area() || cover.job == Job::Colour) && !on_bar && cover.taken.is_none() && cover.pending.is_none();
         if aims {
             let screen = view.area(cover.grab.screen(cover.pointer.x as i32, cover.pointer.y as i32).rect());
-            let at = pos2((point.x / dot).floor() * dot + dot / 2.0, (point.y / dot).floor() * dot + dot / 2.0);
+            let at = view.place(cover.pointer.floor() + Vec2::splat(0.5));
             if self.prefs.cross {
                 for ends in [[pos2(screen.left(), at.y), pos2(screen.right(), at.y)], [pos2(at.x, screen.top()), pos2(at.x, screen.bottom())]] {
                     painter.add(egui::Shape::line_segment(ends, Stroke::new(dot, Color32::from_black_alpha(170))));
@@ -766,7 +762,7 @@ impl App {
                         mark.moved(vec2(16.0, 16.0));
                         cover.marks.push(mark);
                         cover.chosen = Some(cover.marks.len() - 1);
-                        cover.patch(ctx, cover.marks.len() - 1);
+                        cover.patch(ctx);
                     }
                 }
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
@@ -780,7 +776,7 @@ impl App {
                     if let Some(at) = cover.chosen {
                         cover.note();
                         cover.marks[at].moved(by);
-                        cover.patch(ctx, at);
+                        cover.patch(ctx);
                     } else if cover.taken.is_none() {
                         let to = cover.pointer + by;
                         self.machine.move_pointer(to.x as i32 + cover.grab.origin.0, to.y as i32 + cover.grab.origin.1);
@@ -929,7 +925,7 @@ impl App {
                         let to = if held.shift { steady(mark.tool, mark.from, at) } else { at };
                         if mark.to != to {
                             mark.to = to;
-                            cover.patch(ctx, cover.marks.len() - 1);
+                            cover.patch(ctx);
                         }
                     }
                 }
@@ -949,7 +945,7 @@ impl App {
                             if *y < 0 { mark.from.y += by.y } else if *y > 0 { mark.to.y += by.y }
                         }
                     }
-                    cover.patch(ctx, which);
+                    cover.patch(ctx);
                 }
             }
             _ => {}
@@ -1027,7 +1023,7 @@ impl App {
         }
         cover.marks.push(mark);
         let last = cover.marks.len() - 1;
-        cover.patch(ctx, last);
+        cover.patch(ctx);
         match cover.tool {
             Tool::Text => cover.typing = Some(last),
             Tool::Step => cover.drag = Some(Drag::Move(last, at, None)),
@@ -1049,7 +1045,7 @@ impl App {
                 cover.note();
             }
             change(&mut cover.marks[at].style);
-            cover.patch(ctx, at);
+            cover.patch(ctx);
         }
     }
 
@@ -1191,7 +1187,7 @@ impl App {
     }
 
     /// What can be taken without dragging.
-    fn places(&self, cover: &Cover) -> Vec<(Icon, String, Box2)> {
+    pub(super) fn places(&self, cover: &Cover) -> Vec<(Icon, String, Box2)> {
         let grab = &cover.grab;
         let whole = grab.whole();
         let mut all = vec![(Icon::Screen, "This screen".to_owned(), grab.screen(grab.pointer.0, grab.pointer.1))];
@@ -1202,7 +1198,7 @@ impl App {
         if let Some(last) = self.prefs.last.map(|area| area.moved(-grab.origin.0, -grab.origin.1).meet(whole)).filter(|area| !area.is_empty()) {
             all.push((Icon::Again, "Same area again".into(), last));
         }
-        all.extend(grab.panes.iter().filter(|pane| !pane.part && !pane.title.is_empty()).take(6).map(|pane| (Icon::Window, pane.title.clone(), pane.area.meet(whole))));
+        all.extend(grab.panes.iter().filter(|pane| !pane.part && !pane.title.is_empty()).filter_map(|pane| Some((Icon::Window, pane.title.clone(), grab.seen(pane.area)?))).take(6));
         all
     }
 

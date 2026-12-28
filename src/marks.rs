@@ -188,6 +188,26 @@ impl Mark {
         }
     }
 
+    /// No dot that's drawn for it is outside of this. It may well be too much.
+    pub fn reach(&self) -> Box2 {
+        let (letter, more) = match self.tool {
+            Tool::Blur | Tool::Pixels | Tool::Marker | Tool::Eraser | Tool::Magnify => (0.0, 4.0),
+            _ => (self.style.size * 1.5, self.style.size * 3.0 + 24.0),
+        };
+        let room = match self.tool {
+            Tool::Pen => Rect::from_points(&self.path),
+            Tool::Text => {
+                let (long, many) = self.words.split('\n').fold((0, 0), |(long, many), line| (line.chars().count().max(long), many + 1));
+                Rect::from_min_size(self.from, vec2(long as f32, many as f32) * letter)
+            }
+            // At worst each letter has a line of its own.
+            Tool::Balloon => self.rect().expand2(vec2(0.0, self.words.chars().count() as f32 * letter)),
+            _ => self.rect(),
+        };
+        let room = room.expand(more);
+        Box2::between(room.min, room.max)
+    }
+
     pub fn moved(&mut self, by: Vec2) {
         self.from += by;
         self.to += by;

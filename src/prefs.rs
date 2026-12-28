@@ -229,8 +229,9 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    pub fn load(path: &Path) -> Self {
-        let Some(bytes) = disk::read(path) else { return Self::default() };
+    /// The usual ones if there are none yet, and an error if they can't be read right now.
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        let Some(bytes) = disk::read(path)? else { return Ok(Self::default()) };
         let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_else(|_| match serde_json::from_slice(&bytes) {
             Ok(Value::Object(all)) => Self::mended(all),
             _ => {
@@ -248,7 +249,16 @@ impl Prefs {
         {
             prefs.shutter = prefs.sounds > 0 && all.get("shot_sound") != Some(&Value::Bool(false));
         }
-        prefs
+        Ok(prefs)
+    }
+
+    /// The old ones, which couldn't be read until now, with what was changed since then.
+    pub fn over(&self, old: Self) -> Self {
+        let all = |prefs: &Self| serde_json::to_value(prefs).ok().and_then(|all| if let Value::Object(all) = all { Some(all) } else { None }).unwrap_or_default();
+        let (usual, mut both) = (all(&Self::default()), all(&old));
+        both.extend(all(self).into_iter().filter(|(name, value)| usual.get(name) != Some(value)));
+        let number = self.number.max(old.number);
+        Self { number, ..serde_json::from_value(Value::Object(both)).unwrap_or(old) }
     }
 
     /// Settings from before there was recording. It gets the usual keys, unless they do something else already.
@@ -265,7 +275,8 @@ impl Prefs {
         let good = all.into_iter().filter_map(|(name, value)| {
             let fits = |value: &Value| serde_json::from_value::<Self>(Value::Object(Map::from_iter([(name.clone(), value.clone())]))).is_ok();
             let value = match value {
-                value if fits(&value) => value,
+                // Also a list that's empty on purpose, as it is for asking each time.
+                value if fits(&value) => return Some((name, value)),
                 Value::Array(mut all) => {
                     all.retain(|one| fits(&Value::Array(vec![one.clone()])));
                     Value::Array(all)
@@ -394,15 +405,26 @@ mod tests {
     fn what_is_written_comes_back_and_nonsense_gives_the_usual() {
         let folder = std::env::temp_dir().join(format!("snap-prefs-{}", std::process::id()));
         let file = folder.join("settings.json");
-        assert_eq!(Prefs::load(&file), Prefs::default());
+        assert_eq!(Prefs::load(&file).unwrap(), Prefs::default());
         let mut prefs = Prefs { dim: 50, fixed: Some((640, 480)), last: Some(Box2::new(1, 2, 3, 4)), ..Default::default() };
         prefs.styles.insert(Tool::Arrow, Style { size: 9.0, ..Style::of(Tool::Arrow) });
         prefs.save(&file).unwrap();
-        assert_eq!(Prefs::load(&file), prefs);
+        assert_eq!(Prefs::load(&file).unwrap(), prefs);
         std::fs::write(&file, "{\"dim\": 10, \"something new\": 3}").unwrap();
-        assert_eq!(Prefs::load(&file), Prefs { dim: 10, ..Default::default() });
+        assert_eq!(Prefs::load(&file).unwrap(), Prefs { dim: 10, ..Default::default() });
         std::fs::write(&file, "{\"dim\": ").unwrap();
-        assert_eq!(Prefs::load(&file), Prefs::default());
+        assert_eq!(Prefs::load(&file).unwrap(), Prefs::default());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn asking_each_time_goes_on_when_something_else_is_not_understood() {
+        let folder = std::env::temp_dir().join(format!("snap-prefs-asks-{}", std::process::id()));
+        let path = folder.join("settings.json");
+        for (all, asks) in [(r#"{"tasks": []}"#, true), (r#"{"tasks": [], "corner": "Middle"}"#, true), (r#"{"tasks": ["Dance"], "corner": "Middle"}"#, false)] {
+            disk::write(&path, all.as_bytes()).unwrap();
+            assert_eq!(Prefs::load(&path).unwrap().asks(), asks, "{all}");
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -422,10 +444,10 @@ mod tests {
         all["styles"]["Stamp"] = serde_json::json!({});
         (all["corner"], all["fixed"], all["last"]) = ("Middle".into(), serde_json::json!([640, "x"]), 5.into());
         std::fs::write(&file, all.to_string()).unwrap();
-        assert_eq!(Prefs::load(&file), prefs);
+        assert_eq!(Prefs::load(&file).unwrap(), prefs);
         // Nothing to save there, but it isn't thrown away either.
         std::fs::write(&file, "{\"dim\": ").unwrap();
-        assert_eq!(Prefs::load(&file), Prefs::default());
+        assert_eq!(Prefs::load(&file).unwrap(), Prefs::default());
         assert_eq!(std::fs::read(folder.join("settings.broken")).unwrap(), b"{\"dim\": ");
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -494,7 +516,7 @@ mod tests {
         let file = folder.join("settings.json");
         for (words, shutter) in [(r#"{"sounds": 40, "shot_sound": true}"#, true), (r#"{"sounds": 40, "shot_sound": false}"#, false), (r#"{"sounds": 0, "shot_sound": true}"#, false), (r#"{"sounds": 0, "shutter": true}"#, true)] {
             disk::write(&file, words.as_bytes()).unwrap();
-            assert_eq!(Prefs::load(&file).shutter, shutter, "{words}");
+            assert_eq!(Prefs::load(&file).unwrap().shutter, shutter, "{words}");
         }
         let _ = std::fs::remove_dir_all(folder);
     }

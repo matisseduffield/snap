@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering::Relaxed;
 /// The shot a link is for, and how it was asked for.
 pub(super) struct Sent {
     pub picture: Arc<RgbaImage>,
-    pub file: Option<PathBuf>,
+    pub app: String,
     /// Somebody pressed the button, so they're waiting for it.
     pub by_hand: bool,
     pub game: bool,
@@ -43,7 +43,7 @@ fn bytes_of(taken: &Taken, prefs: &Prefs, place: Place) -> Result<(Vec<u8>, &'st
     }
     let (mut bytes, mut ending) = match there {
         Some((_, ending)) if place.most(ending).is_err() => return Err(place.most(ending).unwrap_err()),
-        Some((file, ending)) if let Some(bytes) = snap::disk::read(file) => (bytes, ending),
+        Some((file, ending)) if let Ok(Some(bytes)) = snap::disk::read(file) => (bytes, ending),
         // From the list only the file is known.
         _ if taken.reel.is_some() || taken.picture.is_empty() => return Err(opens.into()),
         _ => (encode(&taken.picture, prefs.format, prefs.quality)?, if prefs.format == Format::Png { "png" } else { "jpg" }),
@@ -56,8 +56,17 @@ fn bytes_of(taken: &Taken, prefs: &Prefs, place: Place) -> Result<(Vec<u8>, &'st
     if bytes.len() > most { too_big(most) } else { Ok((bytes, ending)) }
 }
 
+/// The keys as they are on the disk, still locked.
+fn locked(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    snap::disk::read(file).map_err(|_| "Your keys can’t be opened right now. Try again in a moment".into())
+}
+
 fn accounts(machine: &dyn Machine, file: &Path) -> Result<Accounts, String> {
-    let Some(locked) = snap::disk::read(file) else { return Ok(Accounts::default()) };
+    unlocked(machine, locked(file)?)
+}
+
+fn unlocked(machine: &dyn Machine, locked: Option<Vec<u8>>) -> Result<Accounts, String> {
+    let Some(locked) = locked else { return Ok(Accounts::default()) };
     serde_json::from_slice(&machine.unlock(&locked)?).map_err(|_| "Your keys can’t be read any more. Paste them again".into())
 }
 
@@ -129,14 +138,30 @@ impl App {
         Ok(())
     }
 
+    /// What's to be kept, on top of what's on the disk: it may not have been readable when the page was opened, and then the keys of the
+    /// other places aren't on it.
+    fn with_the_rest(&mut self, place: Place, wanted: Accounts) -> Result<Accounts, String> {
+        // Those that make no sense any more are replaced, but not those that can't be read right now.
+        let there = unlocked(&*self.machine, locked(&self.keys_file())?);
+        match (there, self.desk()) {
+            (Ok(mut all), Some(desk)) if all != desk.kept => {
+                all.take(place, wanted);
+                desk.now = all.clone();
+                Ok(all)
+            }
+            _ => Ok(wanted),
+        }
+    }
+
     /// From now on links are made there.
     pub(super) fn use_place(&mut self) {
         let Some(desk) = self.desk() else { return };
+        desk.now.storage.tidy();
         let (place, all) = (desk.place, desk.now.clone());
         if let Some(why) = all.lacks(place) {
             return self.say_bad(why);
         }
-        if let Err(why) = self.keep_accounts(all) {
+        if let Err(why) = self.with_the_rest(place, all).and_then(|all| self.keep_accounts(all)) {
             return self.say_bad(why);
         }
         self.prefs.link_to = Some(place);
@@ -154,10 +179,12 @@ impl App {
     /// Everything that was typed in for the place that's looked at.
     pub(super) fn forget_place(&mut self) {
         let Some(desk) = self.desk() else { return };
-        desk.now.forget(desk.place);
-        let mut all = desk.kept.clone();
-        all.forget(desk.place);
-        match self.keep_accounts(all) {
+        let (place, mut all) = (desk.place, desk.kept.clone());
+        desk.now.forget(place);
+        all.forget(place);
+        let file = self.keys_file();
+        let old = |()| snap::disk::drop_older(&file).map_err(|_| "Forgotten here, but an old copy of it can’t be deleted right now".to_owned());
+        match self.with_the_rest(place, all).and_then(|all| self.keep_accounts(all)).and_then(old) {
             Ok(()) => self.say("Forgotten"),
             Err(why) => self.say_bad(why),
         }
@@ -165,6 +192,7 @@ impl App {
 
     pub(super) fn test_place(&mut self) {
         let Some(desk) = self.desk() else { return };
+        desk.now.storage.tidy();
         let (place, all) = (desk.place, desk.now.clone());
         if let Some(why) = all.lacks(place) {
             return self.say_bad(why);
@@ -195,7 +223,7 @@ impl App {
         self.aside(move |machine| {
             let Some(file) = dropped.or_else(|| machine.pick_file("ShareX upload file", "sxcu")) else { return News::Place(None) };
             let small = std::fs::metadata(&file).is_ok_and(|about| about.len() < 1 << 20);
-            let bytes = if small { snap::disk::read(&file) } else { None };
+            let bytes = if small { snap::disk::read(&file).ok().flatten() } else { None };
             News::Place(Some(bytes.ok_or("That isn’t an upload file".to_owned()).and_then(|bytes| Custom::from_file(&bytes))))
         });
     }
@@ -218,21 +246,16 @@ impl App {
     pub(super) fn make_link(&mut self, taken: Taken, by_hand: bool) {
         let Some(place) = self.prefs.link_to else { return };
         let now = self.now();
-        if let Some(link) = self.shot_of(taken.saved.as_deref()).and_then(|shot| shot.good_link(now)).map(str::to_owned) {
+        if let Some(link) = self.shot_of(taken.saved.as_deref()).or_else(|| self.loose_one(&taken.picture)).and_then(|shot| shot.good_link(now)).map(str::to_owned) {
             // It's there already.
             return self.copy_link(link);
         }
-        if let Some(file) = &taken.saved {
-            if self.sending.contains(file) {
-                return;
-            }
-            self.sending.push(file.clone());
+        if self.sending.iter().any(|(picture, file)| Arc::ptr_eq(picture, &taken.picture) || file.is_some() && *file == taken.saved) {
+            return;
         }
+        self.sending.push((taken.picture.clone(), taken.saved.clone()));
         let mut part = Arc::default();
         if let Some(card) = self.card_of(&taken.picture) {
-            if card.linking {
-                return;
-            }
             card.linking = true;
             card.sent.store(0, Relaxed);
             part = card.sent.clone();
@@ -242,7 +265,7 @@ impl App {
         let (prefs, file, ctx) = (self.prefs.clone(), self.keys_file(), self.ctx.clone());
         let days = if place.days().is_empty() { 0 } else { place.nearest(prefs.link_days) };
         let ends = if days > 0 { now + u64::from(days) * 86_400 } else { 0 };
-        let sent = Sent { picture: taken.picture.clone(), file: taken.saved.clone(), by_hand, game: taken.game, ends };
+        let sent = Sent { picture: taken.picture.clone(), app: taken.app.clone(), by_hand, game: taken.game, ends };
         // Quitting waits a little for it, or nobody would know how to take it away again.
         self.aside_with(self.saving.clone(), move |machine| {
             let made = || {
@@ -268,7 +291,9 @@ impl App {
     }
 
     pub(super) fn was_linked(&mut self, sent: Sent, made: Result<Link, String>) {
-        self.sending.retain(|file| Some(file) != sent.file.as_ref());
+        // It may have been saved since that began.
+        let at = self.sending.iter().position(|(picture, _)| Arc::ptr_eq(picture, &sent.picture));
+        let file = at.and_then(|at| self.sending.swap_remove(at).1);
         let copies = sent.by_hand || self.prefs.link_first;
         if let Some(card) = self.card_of(&sent.picture) {
             card.linking = false;
@@ -276,12 +301,20 @@ impl App {
         }
         let made = made.and_then(|link| {
             // Written down first: without it nobody could take the picture away again.
-            let kept = match self.shots.all.iter_mut().find(|shot| Some(&shot.file) == sent.file.as_ref()) {
+            let kept = match self.shots.all.iter_mut().find(|shot| Some(&shot.file) == file.as_ref()) {
                 Some(shot) => {
                     (shot.link, shot.undo, shot.ends) = (link.url.clone(), link.undo, sent.ends);
                     self.shots.keep()
                 }
-                None => Ok(()),
+                // Only copied, or not in the list any more.
+                None => {
+                    let (at, (wide, high)) = (self.now(), sent.picture.dimensions());
+                    let file = self.shots.no_file("Not saved", at);
+                    let shot = Shot { file, at, wide, high, app: sent.app.clone(), link: link.url.clone(), undo: link.undo, ends: sent.ends, gone: true, ..Default::default() };
+                    self.loose.retain(|(picture, _)| picture.strong_count() > 0);
+                    self.loose.push((Arc::downgrade(&sent.picture), shot.clone()));
+                    if shot.can_undo(at) { self.shots.add(shot) } else { Ok(()) }
+                }
             };
             if copies {
                 self.machine.copy_words(&link.url, !self.prefs.to_clips)?;
@@ -338,9 +371,38 @@ impl App {
         if let Some(shot) = self.shots.all.iter_mut().find(|shot| shot.file == file) {
             (shot.link, shot.undo, shot.ends) = Default::default();
         }
+        self.forget(|shot| shot.gone);
         let _ = self.shots.keep();
         self.sound(Sound::Gone);
         self.say("It’s offline");
+    }
+
+    /// One that's only in the list for its link, and isn't wanted there either.
+    pub(super) fn forget_link(&mut self, file: &Path) {
+        self.shots.all.retain(|shot| shot.file != file);
+        match self.shots.keep() {
+            Ok(()) => self.say("Forgotten, but its link still works"),
+            Err(why) => self.say_bad(why),
+        }
+    }
+
+    /// What's known of a picture that has a link but no file.
+    fn loose_one(&self, picture: &Arc<RgbaImage>) -> Option<&Shot> {
+        let (_, shot) = self.loose.iter().find(|(one, _)| std::ptr::eq(one.as_ptr(), Arc::as_ptr(picture)))?;
+        // One that could be taken offline may have been, and then it's not in the list any more.
+        if shot.undo.is_empty() { Some(shot) } else { self.shot_of(Some(&shot.file)) }
+    }
+
+    /// A picture that may have a link already, or gets one right now, has been saved: from here on that belongs to this shot.
+    pub(super) fn take_link(&mut self, picture: &Arc<RgbaImage>, to: &mut Shot) {
+        if let Some(from) = self.loose_one(picture).cloned() {
+            self.shots.all.retain(|shot| shot.file != from.file);
+            (to.link, to.undo, to.ends) = (from.link, from.undo, from.ends);
+        }
+        self.loose.retain(|(one, _)| !std::ptr::eq(one.as_ptr(), Arc::as_ptr(picture)));
+        if let Some((_, file)) = self.sending.iter_mut().find(|(one, _)| Arc::ptr_eq(one, picture)) {
+            *file = Some(to.file.clone());
+        }
     }
 
     fn shot_of(&self, file: Option<&Path>) -> Option<&Shot> {

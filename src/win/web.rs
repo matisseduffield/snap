@@ -2,7 +2,13 @@
 
 use super::*;
 use crate::share::web::address;
+use std::time::Instant;
 use windows_sys::Win32::{Networking::WinHttp::*, Security::Cryptography::*};
+
+/// How long an answer can take from its first letter to its last.
+const TALKS: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 120 });
+/// No honest answer is longer than that.
+const LONGEST: usize = 4 << 20;
 
 /// Closed when it's done with.
 struct Line(*mut std::ffi::c_void);
@@ -19,11 +25,14 @@ impl Drop for Line {
     }
 }
 
+const BROKE: &str = "The connection broke, so there’s no link";
+
 /// What went wrong last, in words.
 fn why() -> String {
     match unsafe { GetLastError() } {
         ERROR_WINHTTP_NAME_NOT_RESOLVED | ERROR_WINHTTP_CANNOT_CONNECT => "No internet, so there’s no link".into(),
-        ERROR_WINHTTP_TIMEOUT | ERROR_WINHTTP_CONNECTION_ERROR => "The connection broke, so there’s no link".into(),
+        ERROR_WINHTTP_TIMEOUT | ERROR_WINHTTP_CONNECTION_ERROR => BROKE.into(),
+        ERROR_WINHTTP_INVALID_SERVER_RESPONSE => "There was no proper answer, so there’s no link".into(),
         ERROR_WINHTTP_SECURE_FAILURE => "The connection isn’t safe, so nothing was sent".into(),
         code => format!("Windows couldn’t send it ({code})"),
     }
@@ -45,38 +54,58 @@ pub fn send(what: &Ask, sent: &dyn Fn(u32)) -> Result<Answer, String> {
         let lines: String = what.headers.iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
         let lines = if lines.is_empty() { None } else { Some(wide(&lines)) };
         went(WinHttpSendRequest(ask.0, lines.as_ref().map_or(null(), |lines| lines.as_ptr()), if lines.is_some() { u32::MAX } else { 0 }, null(), 0, long, 0))?;
-        let mut gone = 0_u64;
+        let (mut gone, mut broke) = (0_u64, None);
         for part in what.body.chunks(128 << 10) {
             let mut many = 0;
-            went(WinHttpWriteData(ask.0, part.as_ptr().cast(), part.len() as u32, &mut many))?;
+            if let Err(why) = went(WinHttpWriteData(ask.0, part.as_ptr().cast(), part.len() as u32, &mut many)) {
+                // Some hang up before they've heard all of it, when it's too big for them. What they said first says more.
+                broke = Some(why);
+                break;
+            }
             if many as usize != part.len() {
-                return Err("The connection broke, so there’s no link".into());
+                return Err(BROKE.into());
             }
             gone += u64::from(many);
             sent((gone * 100 / u64::from(long)) as u32);
         }
-        went(WinHttpReceiveResponse(ask.0, null_mut()))?;
+        went(WinHttpReceiveResponse(ask.0, null_mut())).map_err(|why| broke.clone().unwrap_or(why))?;
         let (mut status, mut size) = (0_u32, 4);
         went(WinHttpQueryHeaders(ask.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null(), (&raw mut status).cast(), &mut size, null_mut()))?;
+        // Nobody has a picture that didn't get there.
+        if let Some(why) = broke.filter(|_| status < 400) {
+            return Err(why);
+        }
         // The first time it only says how long they are.
         let mut size = 0;
         WinHttpQueryHeaders(ask.0, WINHTTP_QUERY_RAW_HEADERS_CRLF, null(), null_mut(), &mut size, null_mut());
         let mut lines = vec![0_u16; size as usize / 2 + 1];
         went(WinHttpQueryHeaders(ask.0, WINHTTP_QUERY_RAW_HEADERS_CRLF, null(), lines.as_mut_ptr().cast(), &mut size, null_mut()))?;
         let headers = text(&lines).lines().skip(1).filter_map(|line| line.split_once(':')).map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned())).collect();
-        let mut body = Vec::new();
-        let mut part = [0_u8; 8192];
-        // No honest answer is longer than that.
-        while body.len() < 4 << 20 {
-            let mut many = 0;
-            went(WinHttpReadData(ask.0, part.as_mut_ptr().cast(), part.len() as u32, &mut many))?;
+        let mut answer = Answer { status, headers, body: Vec::new() };
+        let (mut part, since) = ([0_u8; 8192], Instant::now());
+        while answer.body.len() < LONGEST {
+            if since.elapsed() > TALKS {
+                return Err(BROKE.into());
+            }
+            // Only as much as is there: it would wait until all of `part` is full.
+            let (mut there, mut many) = (0, 0);
+            went(WinHttpQueryDataAvailable(ask.0, &mut there))?;
+            went(WinHttpReadData(ask.0, part.as_mut_ptr().cast(), there.min(part.len() as u32), &mut many))?;
             if many == 0 {
                 break;
             }
-            body.extend_from_slice(&part[..many as usize]);
+            answer.body.extend_from_slice(&part[..many as usize]);
         }
-        Ok(Answer { status, headers, body })
+        if is_cut_off(&answer) { Err(BROKE.into()) } else { Ok(answer) }
     }
+}
+
+/// Whether less came than was said. Half a link can look like a whole one.
+fn is_cut_off(answer: &Answer) -> bool {
+    let long: Option<usize> = answer.header("content-length").and_then(|long| long.parse().ok());
+    // Those have none, whatever they say, and one that comes in pieces says for itself where it ends.
+    let has_none = matches!(answer.status, 204 | 304) || answer.header("transfer-encoding").is_some();
+    !has_none && long.is_some_and(|long| answer.body.len() < long.min(LONGEST))
 }
 
 fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
@@ -168,5 +197,80 @@ mod tests {
         heard.join().unwrap();
         assert!(send(&Ask { method: "POST".into(), url: "http://example.com/".into(), ..Default::default() }, &|_| {}).is_err());
         assert!(send(&Ask { method: "GET".into(), url: "http://127.0.0.1:9/".into(), ..Default::default() }, &|_| {}).is_err());
+    }
+
+    /// A server that does with a line whatever it's told, once.
+    fn odd(does: impl FnOnce(&mut std::net::TcpStream) + Send + 'static) -> String {
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/up", door.local_addr().unwrap());
+        std::thread::spawn(move || does(&mut door.accept().unwrap().0));
+        url
+    }
+
+    fn post(url: String, size: usize) -> Result<Answer, String> {
+        send(&Ask { method: "POST".into(), url, headers: vec![("Authorization".into(), "made up".into())], body: vec![7; size] }, &|_| {})
+    }
+
+    #[test]
+    fn whatever_a_server_does_there_is_an_end_to_it() {
+        use std::io::{Read, Write};
+        // The first thousand of what's in the body: hanging up on something unheard would lose the answer as well.
+        let hears = |line: &mut std::net::TcpStream| {
+            let (mut many, mut part) = (0, [0; 65_536]);
+            while many < 1000 {
+                let more = line.read(&mut part).unwrap();
+                many += part[..more].iter().filter(|byte| **byte == 7).count();
+            }
+        };
+        // Says no before it has heard all of it, and hangs up.
+        let url = odd(move |line| {
+            hears(line);
+            line.write_all(b"HTTP/1.1 413 Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        // Whether that's still heard depends on how far it was.
+        assert!(post(url, 30 << 20).map_or(true, |answer| answer.status == 413));
+        // The same, but as if it had gone well.
+        let url = odd(move |line| {
+            hears(line);
+            line.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        assert!(post(url, 30 << 20).is_err());
+        // Hangs up without a word.
+        assert!(post(odd(hears), 1000).is_err());
+        // Hangs up in the middle of its answer.
+        let url = odd(move |line| {
+            hears(line);
+            line.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhttps://a.example/1").unwrap();
+        });
+        assert_eq!(post(url, 1000).unwrap_err(), BROKE);
+        let url = odd(move |line| {
+            hears(line);
+            line.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhttps\r\n3\r\n://\r\n0\r\n\r\n").unwrap();
+        });
+        assert_eq!(post(url, 1000).unwrap().words(), "https://");
+        let url = odd(move |line| {
+            hears(line);
+            line.write_all(b"nonsense\r\n\r\n").unwrap();
+        });
+        assert!(post(url, 1000).unwrap_err().contains("no link"));
+        // Never stops talking.
+        let url = odd(move |line| {
+            hears(line);
+            line.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            while line.write_all(&[b'a'; 65_536]).is_ok() {}
+        });
+        assert_eq!(post(url, 1000).unwrap().body.len(), LONGEST);
+        // A letter now and then, for ever.
+        let url = odd(move |line| {
+            hears(line);
+            line.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(20) && line.write_all(b"a").is_ok() {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        });
+        let since = Instant::now();
+        assert_eq!(post(url, 1000).unwrap_err(), BROKE);
+        assert!(since.elapsed() < TALKS + Duration::from_secs(3));
     }
 }

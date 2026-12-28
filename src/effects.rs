@@ -3,6 +3,18 @@
 use crate::marks::{Box2, Mark, Tool};
 use image::{Rgba, RgbaImage, imageops};
 
+/// The part of the shot that an effect is made of. None if it isn't an effect, or there's nothing of it on the shot.
+pub fn looks_at(mark: &Mark, shot: &RgbaImage) -> Option<Box2> {
+    if !matches!(mark.tool, Tool::Blur | Tool::Pixels | Tool::Marker | Tool::Eraser | Tool::Magnify) {
+        return None;
+    }
+    let whole = Box2::new(0, 0, shot.width() as i32, shot.height() as i32);
+    let area = Box2::between(mark.from, mark.to).meet(whole);
+    // What's just outside counts for a blur too, or its edge would look cut off.
+    let far = if mark.tool == Tool::Blur { mark.style.size.ceil() as i32 * 2 } else { 0 };
+    (!area.is_empty()).then(|| Box2::new(area.left - far, area.top - far, area.right + far, area.bottom + far).meet(whole))
+}
+
 /// The part of the shot that an effect covers, already changed, and where it goes. None if there's nothing of it on the shot.
 pub fn patch(mark: &Mark, shot: &RgbaImage) -> Option<(Box2, RgbaImage)> {
     let whole = Box2::new(0, 0, shot.width() as i32, shot.height() as i32);
@@ -14,9 +26,7 @@ pub fn patch(mark: &Mark, shot: &RgbaImage) -> Option<(Box2, RgbaImage)> {
     let size = mark.style.size;
     let done = match mark.tool {
         Tool::Blur => {
-            // What's just outside counts too, or the edge would look cut off.
-            let far = size.ceil() as i32 * 2;
-            let wider = Box2::new(area.left - far, area.top - far, area.right + far, area.bottom + far).meet(whole);
+            let wider = looks_at(mark, shot)?;
             let soft = blur(cut(wider), (size / 2.0).max(1.0) as usize);
             imageops::crop_imm(&soft, (area.left - wider.left) as u32, (area.top - wider.top) as u32, area.wide() as u32, area.high() as u32).to_image()
         }

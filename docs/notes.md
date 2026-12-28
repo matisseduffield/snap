@@ -16,6 +16,7 @@
 - `machine.rs` is the PC as the app sees it, and `win.rs` and `win/` are the real one.
 - `src/app` is what's seen: `cover.rs` (taking a shot and drawing on it, with cropping in `cover/crop.rs`), `film.rs` (while it records or scrolls), `card.rs` (after it), `popup_page.rs`, `window.rs`, `settings.rs`.
 - `marks.rs` holds what's drawn on a shot, `bake.rs` puts it into the picture, `effects.rs` has blur and the like, `crop.rs` the frame of a crop.
+- `reading.rs` cuts a long picture into parts that Windows can read, and `win.rs` has them read.
 - `film.rs` and `win/film.rs` record, `gif.rs` writes GIFs, `scroll.rs` puts a long page together.
 - Videos are MP4 files, made by Windows' own encoder (Media Foundation). Nothing else is needed or installed.
 - `share` is what's sent to each place to make a link and what comes back, `win/web.rs` sends it, `src/app/link.rs` decides when, and `src/app/settings/places.rs` is its page. Keys are locked with Windows' own data protection, in `places.key` beside the settings. The name of the file isn't sent. Only https is used, except for an address in your own house.
@@ -50,7 +51,7 @@ address, as with any download, and nothing else.
   half of the key is `KEYS` in `renew/src/lib.rs`. The other half is only on the PC that makes the releases, where Windows doesn't give
   it out. Another app's text, an older version, or a text or program with one bit changed is refused before anything is run. Windows'
   virus scanner sees it too.
-- The new program is put beside the old one, the settings are copied to `previous`, and the two change names. If the new one doesn't say
+- The new program is put beside the old one, the settings are copied to `previous`, and the two change names. Forgotten keys and a forgotten list go from there too. If the new one doesn't say
   within a minute that it has started, the old one and its files come back. Otherwise the old one stays as `Snap (previous).exe`.
 
 A release, on the PC with the key:

@@ -466,3 +466,168 @@ fn closing_a_window_leaves_snap_running() {
     screen.drag(pos2(200.0, 200.0), pos2(500.0, 380.0));
     screen.until(|app| app.card.is_some());
 }
+
+#[test]
+fn an_effect_changes_with_what_lies_below_it() {
+    let mut screen = screen(|prefs| prefs.flip(Task::Draw));
+    screen.shoot(Job::Screen);
+    screen.until(|app| app.cover.is_some());
+    let drag = |screen: &mut Screen, from: (f32, f32), to: (f32, f32)| {
+        let place = |(x, y): (f32, f32)| screen.app.cover.as_ref().unwrap().place(&screen.ctx, x, y);
+        let (from, to) = (place(from), place(to));
+        screen.drag(from, to);
+    };
+    screen.key(Key::R);
+    drag(&mut screen, (400.0, 300.0), (500.0, 400.0));
+    // With Ctrl it's a new mark, or else the one below would be moved.
+    screen.key(Key::H);
+    screen.held = Modifiers::CTRL;
+    drag(&mut screen, (380.0, 280.0), (450.0, 420.0));
+    screen.held = Modifiers::NONE;
+    let seen = |screen: &Screen, x: f32| {
+        let mut picture = RgbaImage::new(1280, 720);
+        screen.paper.over(&screen.ctx, &mut picture, 1.0);
+        let at = screen.app.cover.as_ref().unwrap().place(&screen.ctx, x, 325.0);
+        let [r, g, _, _] = picture.get_pixel(at.x as u32, at.y as u32).0;
+        (r > 200, g > 150)
+    };
+    // The line is seen through the highlighter, and moved below it when its other side is pulled.
+    let (line, none) = ((true, false), (true, true));
+    assert_eq!([400.0, 430.0].map(|x| seen(&screen, x)), [line, none]);
+    drag(&mut screen, (500.0, 350.0), (530.0, 350.0));
+    assert_eq!([400.0, 430.0].map(|x| seen(&screen, x)), [none, line]);
+    screen.held = Modifiers::CTRL;
+    screen.key(Key::Z);
+    assert_eq!([400.0, 430.0].map(|x| seen(&screen, x)), [line, none]);
+}
+
+#[test]
+fn on_a_scaled_screen_an_area_starts_at_the_dot_below_the_pointer() {
+    let mut screen = screen(|_| {});
+    screen.ctx.set_pixels_per_point(1.5);
+    screen.shoot(Job::Area);
+    screen.drag(pos2(5.0 / 1.5, 100.0 / 1.5), pos2(1279.0 / 1.5, 300.0 / 1.5));
+    screen.until(|app| app.card.is_some());
+    assert_eq!(screen.app.prefs.last, Some(Box2::new(5, 100, 1280, 301)));
+    // And the arrows go one dot at a time.
+    screen.shoot(Job::Area);
+    screen.point(pos2(20.0 / 1.5, 100.0 / 1.5));
+    screen.pc.take();
+    screen.key(Key::ArrowRight);
+    assert_eq!(screen.pc.take(), [Did::Moved(21, 100)]);
+}
+
+#[test]
+fn starting_with_windows_is_known_however_the_window_was_opened() {
+    let mut screen = screen(|_| {});
+    *screen.pc.along.lock().unwrap() = true;
+    // Straight into the settings, without the popup.
+    screen.window(Section::General);
+    assert!(screen.app.along);
+    screen.app.flip_along();
+    assert!(!screen.app.along && !*screen.pc.along.lock().unwrap());
+}
+
+/// Some programs keep one far away, or it was left on a screen that's gone.
+#[test]
+fn a_window_that_is_on_no_screen_is_not_offered() {
+    let mut pc = MadeUp::default();
+    let pane = |left, title: &str| snap::machine::Pane { area: Box2::new(left, 100, left + 200, 300), title: title.into(), app: "Made up".into(), part: false };
+    pc.grab.picture = RgbaImage::from_pixel(2000, 1400, image::Rgba([40, 40, 40, 255]));
+    // The second screen is lower, so there's a corner of the picture that's on neither.
+    pc.grab.screens = vec![Box2::new(0, 0, 1000, 700), Box2::new(1000, 700, 2000, 1400)];
+    pc.grab.panes = (0..6).map(|at| pane(-40_000 + at, "Far away")).chain([pane(1400, "Between them"), pane(900, "Half there")]).collect();
+    (pc.grab.front, pc.grab.pointer) = (None, (500, 360));
+    let mut screen = Screen::on(pc, 1.0);
+    screen.shoot(Job::Window);
+    screen.until(|app| app.card.is_some() || app.cover.is_some());
+    assert!(screen.pc.take().contains(&Did::Copied(200, 200)));
+    screen.shoot(Job::Area);
+    let cover = screen.app.cover.take().unwrap();
+    let offered: Vec<_> = screen.app.places(&cover).into_iter().filter(|(icon, ..)| *icon == Icon::Window).collect();
+    assert_eq!(offered, [(Icon::Window, "Half there".to_owned(), Box2::new(900, 100, 1100, 300))]);
+}
+
+#[test]
+fn settings_and_shots_that_cannot_be_read_for_a_moment_are_not_saved_over() {
+    let folder = std::env::temp_dir().join(format!("snap-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let (settings, list) = (folder.join("settings.json"), folder.join("shots.json"));
+    let old = Prefs { dim: 40, number: 57, naming: snap::names::Naming::Number, keys: vec![(Job::Area, None)], jpg_over: 0, ..Default::default() };
+    old.save(&settings).unwrap();
+    let mut shots = Shots::load(list.clone());
+    for name in ["one.png", "two.png"] {
+        shots.add(Shot { file: folder.join(name), at: 5, link: "https://i.example/a.png".into(), undo: "imgur:a7".into(), ..Default::default() }).unwrap();
+    }
+    let release = [hold(&settings), hold(&list)];
+    let mut screen = Screen::at(MadeUp::default(), 1.0, folder.clone());
+    // Snap goes on with the usual settings, and a shot is taken.
+    screen.app.prefs.card_stays = 9;
+    screen.shoot(Job::Screen);
+    screen.until(|app| app.card.is_some());
+    assert_eq!(screen.app.shots.all.len(), 1);
+    assert!(settings.is_dir() && list.is_dir());
+    for release in release {
+        release();
+    }
+    screen.app.read_later(Duration::ZERO);
+    screen.until(|app| !app.unread);
+    // What was there is there again, with what's new.
+    assert_eq!(screen.app.prefs, Prefs { card_stays: 9, ..old.clone() });
+    let names: Vec<String> = screen.app.shots.all.iter().map(Shot::name).collect();
+    assert_eq!((names.len(), &names[1..]), (3, &["two.png".to_owned(), "one.png".to_owned()][..]));
+    screen.app.keep_prefs();
+    screen.app.shots.keep().unwrap();
+    assert_eq!(Prefs::load(&settings).unwrap(), Prefs { card_stays: 9, ..old });
+    assert!(Shots::load(list).all.iter().filter(|shot| shot.can_undo(9)).count() == 2);
+}
+
+#[test]
+fn on_a_low_screen_all_of_the_settings_can_be_reached() {
+    // 1920 x 1080 at 200%, and an even lower one, both with a taskbar.
+    for low in [(960, 492), (900, 391)] {
+        let mut screen = screen(|prefs| prefs.advanced = true);
+        screen.app.room = match low.1 {
+            492 => |_| Some((960, 492)),
+            _ => |_| Some((900, 391)),
+        };
+        let low = low.1 as f32;
+        for section in [Section::Shots, Section::Capture, Section::Record, Section::After, Section::Link, Section::Files, Section::Keys, Section::General, Section::About] {
+            screen.window(section);
+            assert_eq!(screen.size(), vec2(WINDOW.x, low));
+            let side: Vec<Rect> = ["Shots", "Taking a shot", "Recording", "After a shot", "Link to share", "Files", "Keys", "General", "About", "Quit"].iter().map(|words| screen.texts.iter().find(|(text, rect)| text == words && rect.left() < 192.0).unwrap_or_else(|| panic!("{words}")).1).collect();
+            assert!(side.windows(2).all(|two| two[0].bottom() < two[1].top()) && side[9].bottom() < low - 10.0, "{side:?}");
+            // The last thing on the page is all there once it's scrolled down.
+            screen.frame(vec![E::PointerMoved(pos2(500.0, 200.0))]);
+            for _ in 0..40 {
+                screen.frame(vec![E::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: egui::Modifiers::NONE }]);
+            }
+            screen.settle();
+            let last = screen.texts.iter().filter(|(_, rect)| rect.left() > 192.0).map(|(_, rect)| rect.bottom()).fold(0.0, f32::max);
+            assert!(last < low - 8.0, "{section:?}: {last}");
+        }
+    }
+    // With room for them they're as big as ever.
+    let mut screen = screen(|_| {});
+    screen.app.room = |_| Some((3840, 2064));
+    screen.window(Section::General);
+    assert_eq!(screen.size(), WINDOW);
+}
+
+#[test]
+fn a_setting_that_was_found_can_be_changed_whatever_is_off_above_it() {
+    // Sounds are off, and with them the volume, which is on the same page.
+    let mut screen = screen(|prefs| prefs.sounds = 0);
+    screen.window(Section::After);
+    let still = screen.app.prefs.still;
+    screen.write("animations");
+    screen.settle();
+    screen.press("Animations");
+    assert_ne!(screen.app.prefs.still, still);
+    screen.key(Key::Escape);
+    screen.write("volume");
+    screen.settle();
+    let (before, at) = (screen.app.prefs.loud, screen.place("Volume"));
+    screen.click(pos2(at.x + 350.0, at.y));
+    assert_eq!(screen.app.prefs.loud, before);
+}

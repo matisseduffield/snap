@@ -559,8 +559,7 @@ impl App {
             Ok(()) => {
                 let now = self.now();
                 let online = self.shots.all.iter().any(|shot| shot.file == file && shot.is_online(now));
-                self.drop_stills(|shot| shot.file == file);
-                self.shots.all.retain(|shot| shot.file != file);
+                self.forget(|shot| shot.file == file);
                 let _ = self.shots.keep();
                 self.sound(Sound::Gone);
                 self.say(if online { "In the Recycle Bin, but its link still works" } else { "In the Recycle Bin" });
@@ -569,11 +568,12 @@ impl App {
         }
     }
 
-    /// The small pictures of recordings that leave the list. They're only for that.
-    pub(super) fn drop_stills(&self, which: impl Fn(&Shot) -> bool) {
+    /// Takes them off the list, with the small pictures of recordings, which are only for that. Gives back how many stay for their link.
+    pub(super) fn forget(&mut self, which: impl Fn(&Shot) -> bool) -> usize {
         for still in self.shots.all.iter().filter(|shot| which(shot)).filter_map(|shot| shot.still.as_ref()) {
             let _ = std::fs::remove_file(still);
         }
+        self.shots.forget(which, self.now())
     }
 
     // ------------------------------------------------------------ in the settings

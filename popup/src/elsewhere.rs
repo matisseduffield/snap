@@ -19,6 +19,7 @@ impl Window {
     pub fn spread(self) {}
     pub fn gather(self) {}
     pub fn centre(self, _: (i32, i32)) {}
+    pub fn room(self) -> Option<(i32, i32)> { None }
     pub fn cover(self, _: (i32, i32, i32, i32)) {}
     pub fn uncover(self) {}
     pub fn give_back(self) {}
@@ -42,7 +43,10 @@ pub fn check_icon() {}
 pub fn notify(_: Picture, _: String, _: String) {}
 pub fn wants_calm() -> bool { false }
 pub fn start_shell(_: Window, _: impl Fn(Event) + Send + Sync + 'static) {}
-pub fn leave() -> ! { std::process::exit(0) }
+pub fn leave() -> ! {
+    crate::ending::last_words();
+    std::process::exit(0)
+}
 pub fn starts_with_windows() -> bool { false }
 pub fn set_starts_with_windows(_: bool) -> Result<(), String> { Ok(()) }
 pub fn follow_move() {}

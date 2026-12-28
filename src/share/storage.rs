@@ -51,6 +51,20 @@ impl Storage {
         [(&self.address, "the address"), (&self.bucket, "the bucket"), (&self.key, "the key"), (&self.secret, "the secret key")].into_iter().find(|(value, _)| value.trim().is_empty()).map(|(_, words)| words)
     }
 
+    /// The address on a bucket's own page ends in the bucket, which would then be there twice. It's only left off where the links
+    /// wouldn't open otherwise: whoever has them lead to a folder of that name gets what they set up.
+    pub fn tidy(&mut self) {
+        let end = format!("/{}", escape(self.bucket.trim(), ""));
+        let [address, public] = [&self.address, &self.public].map(|one| one.trim().trim_end_matches('/'));
+        let good = public.is_empty() || (public.ends_with(&end) && public != address);
+        if let Some(short) = address.strip_suffix(&end)
+            && !short.ends_with('/')
+            && !good
+        {
+            self.address = short.to_owned();
+        }
+    }
+
     /// Where a new file goes.
     pub fn place(&self, name: &str) -> String {
         let folder = self.folder.trim().trim_matches('/');
@@ -152,6 +166,26 @@ mod tests {
         assert_eq!(storage.link("x/a.png"), "https://pics.example.com/x/a.png");
         storage.bucket.clear();
         assert_eq!(storage.lacks(), Some("the bucket"));
+    }
+
+    #[test]
+    fn the_address_of_the_bucket_itself_does_as_well() {
+        let of = |address: &str, public: &str| {
+            let mut storage = Storage { address: address.into(), public: public.into(), ..made_up() };
+            storage.tidy();
+            (storage.put("a.png", Vec::new(), 0).unwrap().url, storage.link("a.png"))
+        };
+        let (sent, link) = ("https://one.example/shots/a.png".to_owned(), "https://pics.example/a.png".to_owned());
+        for address in ["https://one.example", "https://one.example/shots", " https://one.example/shots/ "] {
+            assert_eq!(of(address, "https://pics.example"), (sent.clone(), link.clone()), "{address}");
+        }
+        assert_eq!(of("https://one.example/shots", "https://one.example/shots/"), (sent.clone(), sent.clone()));
+        // These open as they are.
+        let twice = "https://one.example/shots/shots/a.png".to_owned();
+        assert_eq!(of("https://one.example/shots", ""), (twice.clone(), twice.clone()));
+        assert_eq!(of("https://one.example/shots", "https://pics.example/shots"), (twice, "https://pics.example/shots/a.png".into()));
+        // A name is not a bucket.
+        assert_eq!(of("https://shots", "https://pics.example").0, "https://shots/shots/a.png");
     }
 
     #[test]

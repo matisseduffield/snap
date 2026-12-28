@@ -103,13 +103,17 @@ impl Accounts {
     }
 
     pub fn forget(&mut self, place: Place) {
-        let none = Self::default();
+        self.take(place, Self::default());
+    }
+
+    /// Only what's known about one place.
+    pub fn take(&mut self, place: Place, from: Self) {
         match place {
-            Place::ImgBb => self.imgbb = none.imgbb,
-            Place::Catbox => self.catbox = none.catbox,
-            Place::Imgur => self.imgur = none.imgur,
-            Place::Storage => self.storage = none.storage,
-            Place::Custom => self.custom = none.custom,
+            Place::ImgBb => self.imgbb = from.imgbb,
+            Place::Catbox => self.catbox = from.catbox,
+            Place::Imgur => self.imgur = from.imgur,
+            Place::Storage => self.storage = from.storage,
+            Place::Custom => self.custom = from.custom,
         }
     }
 

@@ -186,20 +186,15 @@ fn watch(shared: &Shared, wanted: &Wanted, tell: &mpsc::Sender<Result<(), String
     // What was drawn on the last frame, and whether the screen has changed since.
     let (mut drawn, mut stale) = (None, true);
     let (mut next, mut last) = (0, None);
-    let (mut seen, mut room) = (now(), now());
-    lock(&shared.clock).start(seen);
+    let mut room = now();
+    lock(&shared.clock).start(room);
     let _ = tell.send(Ok(()));
 
     while !shared.halt.load(Relaxed) {
         let time = now();
-        if time.saturating_sub(seen) > Duration::from_secs(5) {
-            // The PC slept.
-            lock(&shared.clock).leave_out(seen, time);
-        }
-        seen = time;
         let (long, paused) = {
-            let clock = lock(&shared.clock);
-            (clock.long(time), clock.paused())
+            let mut clock = lock(&shared.clock);
+            (clock.so_far(time), clock.paused())
         };
         let due = place(next, wanted.rate);
         if paused || long < due {
@@ -362,7 +357,7 @@ impl Rolling for Running {
     }
 
     fn long(&self) -> Duration {
-        lock(&self.shared.clock).long(now())
+        lock(&self.shared.clock).so_far(now())
     }
 
     fn wrong(&self) -> Option<String> {

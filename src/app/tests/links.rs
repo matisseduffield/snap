@@ -235,6 +235,42 @@ fn a_test_sends_a_made_up_picture_and_cleans_up() {
 }
 
 #[test]
+fn a_bucket_that_is_in_the_address_too_is_left_off() {
+    for press in ["Test", "Save"] {
+        let mut screen = at(Place::Storage, |_| {});
+        screen.window(Section::Link);
+        screen.app.desk().unwrap().now.storage.address = "https://made-up.example/shots".into();
+        screen.settle();
+        screen.press(press);
+        screen.until(|app| app.toast.is_some());
+        assert_eq!(screen.app.desk().unwrap().now.storage.address, "https://made-up.example", "{press}");
+        assert!(posted(&screen.pc.take()).iter().all(|url| !url.contains("shots/shots")));
+    }
+}
+
+#[test]
+fn keys_that_cannot_be_read_for_a_moment_are_not_saved_over() {
+    for press in ["Use this", "Forget"] {
+        let mut screen = at(Place::Storage, |_| {});
+        let release = hold(&screen.folder.join("places.key"));
+        screen.window(Section::Link);
+        assert!(screen.has("Your keys can’t be opened right now. Try again in a moment"));
+        // They seem to be gone, so one of them is typed in again.
+        let desk = screen.app.desk().unwrap();
+        (desk.place, desk.now.imgbb) = (Place::ImgBb, "typed0again".into());
+        screen.settle();
+        screen.app.use_place();
+        assert_eq!(screen.app.prefs.link_to, Some(Place::Storage));
+        release();
+        if press == "Forget" { screen.app.forget_place() } else { screen.press(press) }
+        screen.app.panel = None;
+        screen.window(Section::Link);
+        let kept = &screen.app.desk().unwrap().kept;
+        assert_eq!((kept.imgbb.as_str(), kept.imgur.as_str(), kept.storage.secret.as_str()), (if press == "Forget" { "" } else { "typed0again" }, "made0up", "secret"));
+    }
+}
+
+#[test]
 fn an_upload_file_is_only_filled_in_and_says_where_it_goes() {
     let mut screen = screen(|prefs| prefs.advanced = true);
     let file = screen.folder.join("mine.sxcu");
@@ -286,4 +322,124 @@ fn one_from_the_list_is_sent_once_and_a_video_not_at_all() {
     assert_eq!(posted(&screen.pc.take()).len(), 1);
     assert!(screen.app.sending.is_empty());
     assert!(screen.app.takes(Some(Path::new("a.gif"))) && !screen.app.takes(Some(Path::new("a.mp4"))));
+}
+
+#[test]
+fn pressing_link_again_after_saving_does_not_block_that_shot() {
+    let mut screen = linked(|prefs| prefs.tasks = Way::Copy.tasks());
+    let (go, wait) = mpsc::channel::<()>();
+    *screen.pc.web.lock().unwrap() = Box::new(move |_| {
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+        Err("No internet, so there’s no link".into())
+    });
+    shot(&mut screen);
+    press_link(&mut screen);
+    let taken = screen.app.card.as_ref().unwrap().taken.clone();
+    screen.app.grant(card::Wish::Save, taken);
+    screen.until(|app| app.card.as_ref().is_some_and(|card| card.taken.saved.is_some()));
+    press_link(&mut screen);
+    go.send(()).unwrap();
+    screen.until(|app| app.card.as_ref().is_some_and(|card| !card.linking));
+    assert!(screen.app.sending.is_empty());
+}
+
+#[test]
+fn what_is_online_can_be_taken_away_after_its_file_is_gone() {
+    for how in ["moved in Explorer", "to the Recycle Bin", "the list is forgotten"] {
+        let mut screen = at(Place::Storage, |prefs| prefs.advanced = true);
+        shot(&mut screen);
+        press_link(&mut screen);
+        screen.until(|app| !app.shots.all[0].undo.is_empty());
+        screen.app.put_card_away();
+        let file = screen.app.shots.all[0].file.clone();
+        match how {
+            "moved in Explorer" => std::fs::rename(&file, file.with_extension("old")).unwrap(),
+            "to the Recycle Bin" => screen.app.throw(&file),
+            _ => {
+                screen.window(Section::General);
+                screen.app.panel.as_mut().unwrap().scroll = 9999.0;
+                screen.settle();
+                screen.press("Forget");
+                assert!(screen.has("Forgotten, but for 1 still online"), "{:?}", screen.words());
+            }
+        }
+        screen.window(Section::Shots);
+        assert!(screen.app.shots.all.len() == 1 && screen.app.shots.all[0].gone, "{how}");
+        // It's not one of the last shots any more, only something that's online.
+        assert!(!screen.has("Your shots land here"));
+        let again = Shots::load(screen.folder.join("shots.json"));
+        assert!(again.all[0].can_undo(1_798_403_730), "{how}");
+        screen.pc.take();
+        screen.app.take_offline(&file);
+        screen.until(|app| app.shots.all.is_empty());
+        assert!(screen.pc.take().iter().any(|did| matches!(did, Did::Sent(ask) if ask.method == "DELETE")), "{how}");
+        assert!(screen.has("It’s offline"));
+    }
+}
+
+#[test]
+fn a_shot_that_was_only_copied_can_be_taken_offline_too() {
+    // Saved after its link was made, while it's being made, or never.
+    for save in ["after", "meanwhile", "never"] {
+        let mut screen = at(Place::Storage, |prefs| prefs.tasks = Way::Copy.tasks());
+        let (go, wait) = mpsc::channel::<()>();
+        *screen.pc.web.lock().unwrap() = Box::new(move |_| {
+            let _ = wait.recv_timeout(Duration::from_secs(20));
+            Ok(Answer { status: 200, ..Default::default() })
+        });
+        shot(&mut screen);
+        press_link(&mut screen);
+        let keep = |screen: &mut Screen| {
+            let taken = screen.app.card.as_ref().unwrap().taken.clone();
+            screen.app.grant(card::Wish::Save, taken);
+            screen.until(|app| app.card.as_ref().is_some_and(|card| card.taken.saved.is_some()));
+        };
+        if save == "meanwhile" {
+            keep(&mut screen);
+        }
+        go.send(()).unwrap();
+        screen.until(|app| app.sending.is_empty());
+        if save == "after" {
+            keep(&mut screen);
+        }
+        let all = &screen.app.shots.all;
+        assert!(all.len() == 1 && all[0].can_undo(1_798_403_730) && all[0].gone == (save == "never"), "{save}: {all:?}");
+        // The second time it's the same link.
+        assert_eq!(posted(&screen.pc.take()).len(), 1);
+        press_link(&mut screen);
+        screen.settle();
+        let did = screen.pc.take();
+        assert!(posted(&did).is_empty() && did.iter().any(|did| matches!(did, Did::Words(_))), "{save}: {did:?}");
+        let file = screen.app.shots.all[0].file.clone();
+        go.send(()).unwrap();
+        screen.app.take_offline(&file);
+        screen.until(|app| app.shots.all.iter().all(|shot| !shot.can_undo(1_798_403_730)));
+        assert_eq!(screen.app.shots.all.len(), usize::from(save != "never"), "{save}");
+    }
+}
+
+#[test]
+fn what_is_forgotten_is_gone_from_the_copy_for_a_new_version_too() {
+    let mut screen = linked(|prefs| prefs.advanced = true);
+    shot(&mut screen);
+    screen.app.put_card_away();
+    // As `renew` does it.
+    let copy = screen.folder.join("previous");
+    std::fs::create_dir_all(&copy).unwrap();
+    screen.app.keep_prefs();
+    for name in ["settings.json", "shots.json", "places.key"] {
+        std::fs::copy(screen.folder.join(name), copy.join(name)).unwrap();
+    }
+    std::fs::write(screen.folder.join("places.back"), "half").unwrap();
+    let left = || ["settings.json", "shots.json", "places.key"].map(|name| copy.join(name).exists());
+    screen.window(Section::Link);
+    screen.press("Stop");
+    screen.press("Forget");
+    assert_eq!((left(), screen.folder.join("places.back").exists()), ([true, true, false], false));
+    screen.window(Section::General);
+    screen.app.panel.as_mut().unwrap().search = "forget the list".into();
+    screen.settle();
+    screen.press("Forget");
+    assert!(screen.app.toast.as_ref().is_some_and(|toast| toast.words.starts_with("Forgotten")) && screen.app.shots.all.is_empty(), "{:?} {:?}", screen.words(), screen.app.shots.all);
+    assert_eq!(left(), [true, false, false]);
 }

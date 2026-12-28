@@ -58,6 +58,20 @@ fn filled(screen: &mut Screen) {
 fn pictures() {
     std::thread::scope(|s| {
         s.spawn(|| {
+            // On a low screen, and one that's only online.
+            let mut screen = Screen::on(desk(), 2.0);
+            filled(&mut screen);
+            screen.app.prefs.link_to = Some(Place::ImgBb);
+            screen.app.room = |_| Some((1920, 984));
+            let first = &mut screen.app.shots.all[1];
+            (first.link, first.undo, first.gone) = ("https://i.example/a.png".into(), "https://example/a".into(), true);
+            for section in [Section::Shots, Section::General, Section::About] {
+                screen.window(section);
+                screen.wait(0.5);
+                save(&format!("l low {section:?}"), &screen);
+            }
+        });
+        s.spawn(|| {
             use renew::Stage;
             let mut screen = Screen::on(desk(), 2.0);
             filled(&mut screen);

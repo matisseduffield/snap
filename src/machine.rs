@@ -49,6 +49,12 @@ impl Grab {
         self.screens.iter().find(|screen| screen.holds(x, y)).or(self.screens.first()).copied().unwrap_or(self.whole())
     }
 
+    /// As much of a window as is in the picture. None if it's on no screen: some programs keep one far away from all of them.
+    pub fn seen(&self, pane: Box2) -> Option<Box2> {
+        let on_one = self.screens.is_empty() || self.screens.iter().any(|screen| !pane.meet(*screen).is_empty());
+        Some(pane.meet(self.whole())).filter(|area| on_one && !area.is_empty())
+    }
+
     /// The smallest thing in the window that's pointed at.
     pub fn pane(&self, x: i32, y: i32) -> Option<&Pane> {
         let front = self.panes.iter().position(|pane| !pane.part && pane.area.holds(x, y))?;
@@ -142,6 +148,9 @@ pub trait Machine: Send + Sync {
     fn hear(&self, keys: Vec<(Job, Combo)>, before_others: bool, tell: Arc<dyn Fn(Job) + Send + Sync>) -> Vec<(Job, Heard)>;
     /// Waits for the next key that's pressed. None for Escape, or if nobody presses anything.
     fn next_key(&self) -> Option<Combo>;
+    /// Whether it starts with Windows.
+    fn starts_along(&self) -> bool;
+    fn start_along(&self, on: bool) -> Result<(), String>;
     fn move_pointer(&self, x: i32, y: i32);
     /// Where the pointer is on the desktop.
     fn pointer(&self) -> (i32, i32);
@@ -187,6 +196,8 @@ pub struct MadeUp {
     pub web: Mutex<Web>,
     /// The file that somebody picks.
     pub picked: Mutex<Option<PathBuf>>,
+    /// Whether it starts with Windows.
+    pub along: Mutex<bool>,
 }
 
 /// Answers what's sent.
@@ -245,7 +256,7 @@ impl Default for MadeUp {
         };
         static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let many = MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { grab, did: Arc::default(), folder: std::env::temp_dir().join(format!("snap-made-up-{}-{many}", std::process::id())), taken: Vec::new(), next: Mutex::default(), page: None, ways: Ways::default(), web: Mutex::new(Box::new(kind_web)), picked: Mutex::default() }
+        Self { grab, did: Arc::default(), folder: std::env::temp_dir().join(format!("snap-made-up-{}-{many}", std::process::id())), taken: Vec::new(), next: Mutex::default(), page: None, ways: Ways::default(), web: Mutex::new(Box::new(kind_web)), picked: Mutex::default(), along: Mutex::default() }
     }
 }
 
@@ -347,6 +358,13 @@ impl Machine for MadeUp {
     }
     fn next_key(&self) -> Option<Combo> {
         self.next.lock().unwrap().take()
+    }
+    fn starts_along(&self) -> bool {
+        *self.along.lock().unwrap()
+    }
+    fn start_along(&self, on: bool) -> Result<(), String> {
+        *self.along.lock().unwrap() = on;
+        Ok(())
     }
     fn move_pointer(&self, x: i32, y: i32) {
         self.did(Did::Moved(x, y));

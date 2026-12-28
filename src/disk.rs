@@ -16,9 +16,32 @@ pub fn patiently<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> 
     action()
 }
 
-/// All of a file. None if it isn't there.
-pub fn read(path: &Path) -> Option<Vec<u8>> {
-    patiently(|| fs::read(path)).ok()
+/// All of a file. None if there isn't one. If it's there and can't be read right now that's an error: whoever takes it for none
+/// saves over it.
+pub fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match patiently(|| fs::read(path)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Deletes what's left of this file from before the last new version: the copy in `previous`, which is only good until that one has
+/// started, and what a stopped PC may have left of putting it back.
+pub fn drop_older(path: &Path) -> io::Result<()> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return Ok(()) };
+    for old in [folder.join("previous").join(name), path.with_extension("back")] {
+        match patiently(|| fs::remove_file(&old)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether it's worth trying to read it. It never waits.
+pub fn opens(path: &Path) -> bool {
+    fs::File::open(path).map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |_| true)
 }
 
 /// A file that makes no sense any more is kept beside where the next one will be written.

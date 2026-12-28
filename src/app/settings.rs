@@ -279,6 +279,8 @@ impl<'a> Stack<'a> {
 
     fn rows(&mut self, caption: &str, each: impl FnOnce(&mut Rows)) {
         if let Some((rows, _)) = &mut self.found {
+            // What was out of reach in the card before says nothing about this one.
+            rows.off = false;
             return each(rows);
         }
         let (mut rows, back) = self.begin(caption);
@@ -348,7 +350,7 @@ impl App {
         let search = search_field(ui, room, panel, "Find a setting", !asking).to_lowercase();
         let seek: Vec<String> = search.split_whitespace().map(str::to_owned).collect();
         title(ui, room, if seek.is_empty() { PAGES.iter().find(|(page, _)| *page == section).map_or("", |(_, words)| words) } else { "Found" });
-        let list = Rect::from_min_max(pos2(room.left(), TOP), pos2(room.right(), WINDOW.y - EDGE));
+        let list = Rect::from_min_max(pos2(room.left(), TOP), pos2(room.right(), room.bottom() - EDGE));
         // How high it is was seen when it was last drawn.
         let all = panel.tall;
         let at = roll(ui, rolled(), &mut panel.scroll, list, all, ROW);
@@ -878,9 +880,10 @@ impl App {
                 motion::settle(self.prefs.still);
             }
             if rows.button(Icon::Photos, VIOLET, "Forget the list, keep the files", "Forget") {
-                self.drop_stills(|_| true);
-                self.shots.all.clear();
-                match self.shots.keep() {
+                let online = self.forget(|_| true);
+                let old = |()| snap::disk::drop_older(&self.folder.join("shots.json")).map_err(|_| "Forgotten here, but an old copy can’t be deleted right now".to_owned());
+                match self.shots.keep().and_then(old) {
+                    Ok(()) if online > 0 => self.say(format!("Forgotten, but for {online} still online")),
                     Ok(()) => self.say("Forgotten"),
                     Err(why) => self.say_bad(why),
                 }

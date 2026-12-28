@@ -2,9 +2,14 @@
 
 use std::time::Duration;
 
+/// Somebody asks for the time many times a second. If nobody did for so long, the PC slept.
+const SLEPT: Duration = Duration::from_secs(5);
+
 #[derive(Clone, Debug, Default)]
 pub struct Clock {
     start: Option<Duration>,
+    /// When somebody last asked for the time.
+    seen: Duration,
     /// When each pause began and ended. Only the last can be without an end.
     pauses: Vec<(Duration, Option<Duration>)>,
     end: Option<Duration>,
@@ -12,14 +17,31 @@ pub struct Clock {
 
 impl Clock {
     pub fn start(&mut self, now: Duration) {
-        self.start = Some(now);
+        (self.start, self.seen) = (Some(now), now);
+    }
+
+    /// Has to be called with the time it is, before anything else is asked about it. Whoever comes first after the PC slept leaves that
+    /// out, or some would count it and others not.
+    pub fn look(&mut self, now: Duration) {
+        if self.start.is_some() && self.end.is_none() && now.saturating_sub(self.seen) > SLEPT {
+            self.leave_out(self.seen, now);
+        }
+        self.seen = self.seen.max(now);
+    }
+
+    /// How long the recording is right now.
+    pub fn so_far(&mut self, now: Duration) -> Duration {
+        self.look(now);
+        self.long(now)
     }
 
     pub fn end(&mut self, now: Duration) {
+        self.look(now);
         self.end.get_or_insert(now);
     }
 
     pub fn pause(&mut self, on: bool, now: Duration) {
+        self.look(now);
         match (on, self.pauses.last_mut()) {
             (true, Some((_, None))) => {}
             (true, _) => self.pauses.push((now, None)),
@@ -33,7 +55,8 @@ impl Clock {
     }
 
     /// Leaves out a time that's already over, such as when the PC slept.
-    pub fn leave_out(&mut self, from: Duration, to: Duration) {
+    fn leave_out(&mut self, from: Duration, to: Duration) {
+        self.seen = self.seen.max(to);
         if !self.paused() && from < to {
             self.pauses.push((from, Some(to)));
         }
@@ -101,6 +124,31 @@ mod tests {
         clock.pause(true, ms(90_300));
         clock.leave_out(ms(90_300), ms(99_000));
         assert_eq!(clock.long(ms(99_000)), ms(300));
+    }
+
+    #[test]
+    fn whoever_wakes_up_first_leaves_the_sleep_out() {
+        const HOURS: u64 = 8 * 3_600_000;
+        let awake = || {
+            let mut clock = Clock::default();
+            clock.start(ms(0));
+            (0..=100).for_each(|at| _ = clock.so_far(ms(at * 10)));
+            clock
+        };
+        // The one that listens, the one that looks, somebody who pauses or stops it.
+        let mut clock = awake();
+        assert_eq!(clock.so_far(ms(HOURS)), ms(1000));
+        assert_eq!((clock.so_far(ms(HOURS + 20)), clock.at(ms(HOURS + 10))), (ms(1020), Some(ms(1010))));
+        let mut clock = awake();
+        clock.pause(true, ms(HOURS));
+        assert_eq!(clock.so_far(ms(2 * HOURS)), ms(1000));
+        clock.pause(false, ms(3 * HOURS));
+        assert_eq!(clock.so_far(ms(3 * HOURS + 50)), ms(1050));
+        let mut clock = awake();
+        clock.end(ms(HOURS));
+        assert_eq!(clock.so_far(ms(2 * HOURS)), ms(1000));
+        // One that takes its time isn't asleep.
+        assert_eq!(awake().so_far(ms(5900)), ms(5900));
     }
 
     #[test]

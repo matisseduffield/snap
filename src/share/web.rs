@@ -47,10 +47,19 @@ pub struct Address {
 
 /// This PC, or something in the same house.
 fn is_near(host: &str) -> bool {
-    let numbers: Vec<u8> = host.split('.').filter_map(|part| part.parse().ok()).collect();
+    // With a nought before it a number can mean another one.
+    let numbers: Vec<u8> = host.split('.').filter(|part| *part == "0" || !part.starts_with('0')).filter_map(|part| part.parse().ok()).collect();
     match numbers[..] {
         [127 | 10, _, _, _] | [192, 168, _, _] | [172, 16..=31, _, _] => host.split('.').count() == 4,
-        _ => !host.contains('.') || host.to_ascii_lowercase().ends_with(".local"),
+        _ => !host.contains('.') && !is_number(host) || host.to_ascii_lowercase().ends_with(".local"),
+    }
+}
+
+/// One number can stand for any address there is, so it's no name.
+fn is_number(host: &str) -> bool {
+    match host.strip_prefix("0x").or_else(|| host.strip_prefix("0X")) {
+        Some(rest) => rest.bytes().all(|c| c.is_ascii_hexdigit()),
+        None => host.bytes().all(|c| c.is_ascii_digit()),
     }
 }
 
@@ -80,6 +89,26 @@ pub fn address(url: &str) -> Result<Address, String> {
     }
     let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
     Ok(Address { safe, host: host.to_ascii_lowercase(), port, path })
+}
+
+/// Where an answer leads, which may only say what's different from the address that was asked.
+pub fn whole(asked: &str, to: &str) -> String {
+    let until = |words: &str, ends: &[char]| words.find(ends).unwrap_or(words.len());
+    let to = to.trim();
+    if to[..until(to, &['/', '?', '#'])].contains(':') {
+        return to.to_owned();
+    }
+    let asked = &asked[..until(asked, &['?', '#'])];
+    let (kind, rest) = asked.split_once("://").unwrap_or(("https", asked));
+    let (host, path) = rest.split_at(until(rest, &['/']));
+    match to {
+        "" => asked.to_owned(),
+        _ if to.starts_with("//") => format!("{kind}:{to}"),
+        _ if to.starts_with('/') => format!("{kind}://{host}{to}"),
+        _ if to.starts_with(['?', '#']) => format!("{asked}{to}"),
+        // Beside what was asked for.
+        _ => format!("{kind}://{host}{}/{to}", path.rsplit_once('/').map_or("", |(folder, _)| folder)),
+    }
 }
 
 /// For a part of an address: everything that could mean something else becomes a % and its number. `keep` stays as it is.
@@ -138,10 +167,10 @@ mod tests {
         let of = |url: &str| address(url).map(|at| (at.safe, at.host, at.port, at.path));
         assert_eq!(of("https://Example.com/up?a=1#b"), Ok((true, "example.com".into(), 443, "/up?a=1".into())));
         assert_eq!(of("https://example.com?a=1"), Ok((true, "example.com".into(), 443, "/?a=1".into())));
-        for near in ["http://localhost:3000/up", "http://192.168.1.4/", "http://10.0.0.2", "http://nas/up", "http://box.local/up", "http://172.20.1.1/"] {
+        for near in ["http://localhost:3000/up", "http://192.168.1.4/", "http://10.0.0.2", "http://nas/up", "http://box.local/up", "http://172.20.1.1/", "http://3dprinter:8080/up", "http://0xbox/", "http://127.0.0.1/"] {
             assert!(of(near).is_ok(), "{near}");
         }
-        for far in ["http://example.com/", "http://172.40.1.1/", "http://10.example.com/", "http://1.127.0.0.1.example.com", "http://8.8.8.8/"] {
+        for far in ["http://example.com/", "http://172.40.1.1/", "http://10.example.com/", "http://1.127.0.0.1.example.com", "http://8.8.8.8/", "http://134744072/up", "http://0x08080808/up", "http://0X8080808/", "http://01002004010/", "http://010.8.8.8/", "http://0127.0.0.1/"] {
             assert!(of(far).unwrap_err().contains("https"), "{far}");
         }
         for odd in ["", "example.com", "file:///c:/a.txt", "https://", "https://a b/", "https://me:word@example.com/", "https://example.com:99999/", "https://example.com\r\nHost: b/"] {

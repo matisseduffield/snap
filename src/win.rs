@@ -6,8 +6,10 @@ use crate::{
     machine::{Grab, Machine, Pane, PinLook, is_secret, most_zoom, secret_parts},
     marks::Box2,
     names::When,
+    reading::{Line, lines},
     share::web::{Answer, Ask},
 };
+use eframe::egui::{Rect, pos2, vec2};
 use image::RgbaImage;
 use std::{
     os::windows::ffi::OsStrExt,
@@ -432,21 +434,24 @@ fn read(picture: &RgbaImage) -> Result<Vec<String>, String> {
     };
     const NONE: &str = "Windows has no language to read with";
     let most = OcrEngine::MaxImageDimension().map_err(|_| NONE)?.min(8000);
-    let (w, h) = picture.dimensions();
-    // Small letters are read better when they're twice as big.
-    let scale = 2.0f32.min(most as f32 / w.max(h) as f32);
-    let less = |many: u32| ((many as f32 * scale) as u32).clamp(40, most);
-    let bigger = image::imageops::resize(picture, less(w), less(h), image::imageops::FilterType::Triangle);
-    let bytes: Vec<u8> = bigger.pixels().flat_map(|dot| [dot[2], dot[1], dot[0], 255]).collect();
-    let found = || -> windows::core::Result<Vec<String>> {
+    let read = |part: &RgbaImage| -> windows::core::Result<Vec<Line>> {
+        let bytes: Vec<u8> = part.pixels().flat_map(|dot| [dot[2], dot[1], dot[0], 255]).collect();
         let writer = DataWriter::new()?;
         writer.WriteBytes(&bytes)?;
-        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, bigger.width() as i32, bigger.height() as i32)?;
+        let bitmap = SoftwareBitmap::CreateCopyFromBuffer(&writer.DetachBuffer()?, BitmapPixelFormat::Bgra8, part.width() as i32, part.height() as i32)?;
         let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
         let result = engine.RecognizeAsync(&bitmap)?.join()?;
-        result.Lines()?.into_iter().map(|line| line.Text().map(|text| text.to_string())).collect()
+        let line = |line: windows::Media::Ocr::OcrLine| {
+            let mut area = Rect::NOTHING;
+            for word in line.Words()? {
+                let at = word.BoundingRect()?;
+                area = area.union(Rect::from_min_size(pos2(at.X, at.Y), vec2(at.Width, at.Height)));
+            }
+            Ok(Line { words: line.Text()?.to_string(), area })
+        };
+        result.Lines()?.into_iter().map(line).collect()
     };
-    found().map_err(|_| NONE.into())
+    lines(picture, most, read).map_err(|_| NONE.into())
 }
 
 // ------------------------------------------------------------ asking for a place
@@ -675,6 +680,14 @@ impl Machine for Pc {
 
     fn wheel(&self, at: (i32, i32), notches: i32) {
         scroll::wheel(at, notches);
+    }
+
+    fn starts_along(&self) -> bool {
+        popup::platform::starts_with_windows()
+    }
+
+    fn start_along(&self, on: bool) -> Result<(), String> {
+        popup::platform::set_starts_with_windows(on)
     }
 
     fn move_pointer(&self, x: i32, y: i32) {

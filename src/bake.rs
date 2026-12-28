@@ -14,7 +14,7 @@ use eframe::{
 };
 use image::{Rgba, RgbaImage};
 use popup::{look::{self, bold}, paint};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 /// Where the shot is on the screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,15 +36,26 @@ impl View {
 
     /// Back to the shot's dots.
     pub fn back(&self, at: Pos2) -> Pos2 {
-        ((at - self.at) / self.scale).to_pos2()
+        // On a screen that's scaled, a whole dot comes back as a tiny bit less than itself, and would count as the one before it.
+        let whole = |at: f32| if (at - at.round()).abs() < 1.0 / 64.0 { at.round() } else { at };
+        let at = (at - self.at) / self.scale;
+        pos2(whole(at.x), whole(at.y))
     }
+}
+
+/// What an effect made of a part of the shot.
+pub struct Change {
+    area: Box2,
+    picture: RgbaImage,
+    /// The marks it came from: those below it, and itself.
+    of: Vec<Mark>,
 }
 
 /// A changed part of the shot, ready to be drawn.
 #[derive(Clone)]
 pub struct Patch {
-    pub area: Box2,
-    pub picture: TextureHandle,
+    change: Arc<Change>,
+    picture: TextureHandle,
 }
 
 pub fn texture(ctx: &egui::Context, name: &str, picture: &RgbaImage) -> TextureHandle {
@@ -64,8 +75,50 @@ pub fn texture(ctx: &egui::Context, name: &str, picture: &RgbaImage) -> TextureH
     ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, picture.as_raw()), how)
 }
 
-pub fn patch(ctx: &egui::Context, mark: &Mark, shot: &RgbaImage) -> Option<Patch> {
-    effects::patch(mark, shot).map(|(area, picture)| Patch { area, picture: texture(ctx, "patch", &picture) })
+/// What each effect makes of what's below it: the shot, and everything that was drawn on it before. Made from the shot alone, a second
+/// effect would bring back what the first one hid. What's in `known` and still right isn't made again.
+fn changes(shot: &RgbaImage, marks: &[Mark], known: &[Option<Patch>]) -> Vec<Option<Arc<Change>>> {
+    let known = |at: usize| known.get(at).and_then(Option::as_ref).map(|patch| &patch.change);
+    let mut all: Vec<Option<Arc<Change>>> = Vec::with_capacity(marks.len());
+    for (at, mark) in marks.iter().enumerate() {
+        let change = effects::looks_at(mark, shot).and_then(|around| {
+            // Spotlights don't count, as the dark is below every effect.
+            let below: Vec<usize> = (0..at).filter(|at| marks[*at].tool != Tool::Spot && !marks[*at].reach().meet(around).is_empty()).collect();
+            let of: Vec<Mark> = below.iter().map(|at| &marks[*at]).chain([mark]).cloned().collect();
+            let as_before = |at: usize| match (known(at), &all[at]) {
+                (Some(was), Some(is)) => Arc::ptr_eq(was, is),
+                (was, is) => was.is_none() && is.is_none(),
+            };
+            if let Some(was) = known(at).filter(|was| was.of == of && below.iter().all(|at| as_before(*at))) {
+                return Some(was.clone());
+            }
+            let (area, picture) = if below.is_empty() {
+                effects::patch(mark, shot)?
+            } else {
+                let under: Vec<_> = below.iter().map(|at| (&marks[*at], all[*at].clone())).collect();
+                let mut mark = mark.clone();
+                mark.moved(vec2(-around.left as f32, -around.top as f32));
+                let (area, picture) = effects::patch(&mark, &painted(shot, around, &[], &under, true))?;
+                (area.moved(around.left, around.top), picture)
+            };
+            Some(Arc::new(Change { area, picture, of }))
+        });
+        all.push(change);
+    }
+    all
+}
+
+/// The changed parts for these marks. Those from before that are still right stay as they are.
+pub fn patches(ctx: &egui::Context, shot: &RgbaImage, marks: &[Mark], known: &[Option<Patch>]) -> Vec<Option<Patch>> {
+    let all = changes(shot, marks, known).into_iter().enumerate();
+    all.map(|(at, change)| {
+        let change = change?;
+        match known.get(at) {
+            Some(Some(was)) if Arc::ptr_eq(&was.change, &change) => Some(was.clone()),
+            _ => Some(Patch { picture: texture(ctx, "patch", &change.picture), change }),
+        }
+    })
+    .collect()
 }
 
 const WHOLE: Rect = Rect { min: Pos2::ZERO, max: pos2(1.0, 1.0) };
@@ -178,7 +231,7 @@ fn shape(painter: &Painter, view: View, mark: &Mark, patch: Option<&Patch>, care
         }
         Tool::Magnify => {
             if let Some(patch) = patch {
-                let area = view.area(patch.area.rect());
+                let area = view.area(patch.change.area.rect());
                 let mut mesh = Mesh::with_texture(patch.picture.id());
                 mesh.vertices.push(Vertex { pos: area.center(), uv: pos2(0.5, 0.5), color: Color32::WHITE });
                 for at in ring(area) {
@@ -192,7 +245,7 @@ fn shape(painter: &Painter, view: View, mark: &Mark, patch: Option<&Patch>, care
         }
         Tool::Blur | Tool::Pixels | Tool::Eraser | Tool::Marker => {
             if let Some(patch) = patch {
-                painter.image(patch.picture.id(), view.area(patch.area.rect()), WHOLE, Color32::WHITE);
+                painter.image(patch.picture.id(), view.area(patch.change.area.rect()), WHOLE, Color32::WHITE);
             }
         }
         // All of these are done at once, see `spots`.
@@ -227,18 +280,8 @@ pub fn spots(painter: &Painter, view: View, whole: Box2, marks: &[Mark]) {
     }
 }
 
-/// The finished picture: what's cut out of the shot, with everything that was drawn on it.
-pub fn bake(shot: &RgbaImage, cut: &Cut, marks: &[Mark]) -> RgbaImage {
-    bake_on(shot, cut, marks, false)
-}
-
-/// The same on a picture that may be see-through in places, and stays that way.
-pub fn bake_on(shot: &RgbaImage, cut: &Cut, marks: &[Mark], clear: bool) -> RgbaImage {
-    let whole = Box2::new(0, 0, shot.width() as i32, shot.height() as i32);
-    let around = cut.around().meet(whole);
-    if around.is_empty() {
-        return RgbaImage::new(1, 1);
-    }
+/// This part of the shot with these marks on it, each with what it changed, and with the spotlights that are among `lit`.
+fn painted(shot: &RgbaImage, around: Box2, lit: &[Mark], marks: &[(&Mark, Option<Arc<Change>>)], clear: bool) -> RgbaImage {
     let size = (around.wide() as u32, around.high() as u32);
     let mut picture = image::imageops::crop_imm(shot, around.left as u32, around.top as u32, size.0, size.1).to_image();
     if clear {
@@ -253,12 +296,14 @@ pub fn bake_on(shot: &RgbaImage, cut: &Cut, marks: &[Mark], clear: bool) -> Rgba
         look::style(&ctx);
         let room = Rect::from_min_size(Pos2::ZERO, vec2(size.0 as f32, size.1 as f32));
         let view = View { at: pos2(-around.left as f32, -around.top as f32), scale: 1.0 };
-        let input = egui::RawInput { screen_rect: Some(room), ..Default::default() };
+        // No graphics card has a say in this, so no effect is too wide for it.
+        let input = egui::RawInput { screen_rect: Some(room), max_texture_side: Some(shot.width().max(shot.height()).max(2048) as usize), ..Default::default() };
         let out = ctx.clone().run_ui(input, |ui| {
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
-            spots(&painter, view, whole, marks);
-            for mark in marks {
-                draw(&painter, view, mark, patch(&ctx, mark, shot).as_ref(), false);
+            spots(&painter, view, Box2::new(0, 0, shot.width() as i32, shot.height() as i32), lit);
+            for (mark, change) in marks {
+                let patch = change.clone().map(|change| Patch { picture: texture(&ctx, "patch", &change.picture), change });
+                draw(&painter, view, mark, patch.as_ref(), false);
             }
         });
         let mut paper = Paper::default();
@@ -271,6 +316,23 @@ pub fn bake_on(shot: &RgbaImage, cut: &Cut, marks: &[Mark], clear: bool) -> Rgba
             (0..3).for_each(|c| dot[c] = (u16::from(dot[c]) * 255 / solid).min(255) as u8);
         }
     }
+    picture
+}
+
+/// The finished picture: what's cut out of the shot, with everything that was drawn on it.
+pub fn bake(shot: &RgbaImage, cut: &Cut, marks: &[Mark]) -> RgbaImage {
+    bake_on(shot, cut, marks, false)
+}
+
+/// The same on a picture that may be see-through in places, and stays that way.
+pub fn bake_on(shot: &RgbaImage, cut: &Cut, marks: &[Mark], clear: bool) -> RgbaImage {
+    let whole = Box2::new(0, 0, shot.width() as i32, shot.height() as i32);
+    let around = cut.around().meet(whole);
+    if around.is_empty() {
+        return RgbaImage::new(1, 1);
+    }
+    let all: Vec<_> = marks.iter().zip(changes(shot, marks, &[])).collect();
+    let mut picture = painted(shot, around, marks, &all, clear);
     if !matches!(cut, Cut::Square(_)) {
         for (x, y, dot) in picture.enumerate_pixels_mut() {
             // Four looks at each dot make a soft edge.
@@ -426,6 +488,29 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_is_on_the_dot_that_windows_says() {
+        for percent in [100, 125, 150, 175, 200, 225, 250, 300, 350] {
+            let scale = percent as f32 / 100.0;
+            let view = View { at: Pos2::ZERO, scale: 1.0 / scale };
+            assert!((0..15_360).all(|dot| view.back(pos2(dot as f32 / scale, 0.0)).x as i32 == dot), "{percent}%");
+        }
+        // Between two dots of a picture that's bigger than itself it stays there.
+        let view = View { at: Pos2::ZERO, scale: 4.0 };
+        assert_eq!(view.back(pos2(9.0, 3.0)), pos2(2.25, 0.75));
+    }
+
+    #[test]
+    fn a_wide_effect_is_as_sharp_as_a_small_one() {
+        let shot = RgbaImage::from_fn(3000, 40, |x, _| Rgba(if x % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] }));
+        for (wide, high) in [(3000, 40), (40, 3000)] {
+            let shot = if wide > high { shot.clone() } else { image::imageops::rotate90(&shot) };
+            let over = mark(Tool::Marker, (0.0, 0.0), (wide as f32 - 1.0, high as f32 - 1.0));
+            let done = bake(&shot, &Cut::Square(Box2::new(0, 0, wide, high)), &[over]);
+            assert!(done.enumerate_pixels().all(|(x, y, dot)| dot.0 == if shot.get_pixel(x, y)[0] == 255 { [255, 0xE6, 0, 255] } else { [0, 0, 0, 255] }), "{wide} x {high}");
+        }
+    }
+
+    #[test]
     fn marks_go_where_they_were_drawn_and_nowhere_else() {
         let arrow = mark(Tool::Arrow, (60.0, 60.0), (160.0, 60.0));
         let picture = bake(&shot(), &Cut::Square(Box2::new(20, 30, 220, 130)), &[arrow]);
@@ -444,6 +529,71 @@ mod tests {
             assert!(inside || dot == shot().get_pixel(x, y), "{x} {y}");
         }
         assert_eq!(picture.get_pixel(50, 50), picture.get_pixel(61, 61), "the same block");
+    }
+
+    const EFFECTS: [Tool; 5] = [Tool::Blur, Tool::Pixels, Tool::Marker, Tool::Eraser, Tool::Magnify];
+
+    #[test]
+    fn what_is_hidden_stays_hidden_below_another_effect() {
+        let shot = RgbaImage::from_fn(200, 100, |x, _| Rgba(if x % 6 < 3 { [255; 4] } else { [0, 0, 0, 255] }));
+        let over = |tool| mark(tool, (20.0, 20.0), (180.0, 80.0));
+        // Two in the same colour beside each other are the least there is to see of a stripe.
+        let far = |picture: &RgbaImage| (70..130).map(|x| picture.get_pixel(x, 50)[0].abs_diff(picture.get_pixel(x + 3, 50)[0])).max().unwrap();
+        assert_eq!(far(&shot), 255);
+        for hides in [Tool::Blur, Tool::Pixels] {
+            for then in EFFECTS {
+                let done = bake(&shot, &Cut::Square(Box2::new(0, 0, 200, 100)), &[over(hides), over(then)]);
+                assert!(far(&done) < 60, "{then:?} over {hides:?}: {}", far(&done));
+            }
+        }
+    }
+
+    #[test]
+    fn an_effect_is_also_about_what_was_drawn_before_it() {
+        let whole = Cut::Square(Box2::new(0, 0, 300, 200));
+        let plain = RgbaImage::from_pixel(300, 200, Rgba([255; 4]));
+        let line = mark(Tool::Line, (60.0, 100.0), (240.0, 100.0));
+        let over = |tool| bake(&plain, &whole, &[line.clone(), mark(tool, (40.0, 60.0), (260.0, 140.0))]);
+        // A highlighter leaves the line where it is, in both of their colours.
+        assert_eq!(over(Tool::Marker).get_pixel(150, 100), &Rgba([0xF2, 0x36, 0, 255]));
+        assert_eq!(over(Tool::Marker).get_pixel(150, 80), &Rgba([0xFF, 0xE6, 0, 255]));
+        // The others change it as they change the shot.
+        assert!((60..250).contains(&over(Tool::Blur).get_pixel(150, 100)[1]));
+        assert!((60..250).contains(&over(Tool::Pixels).get_pixel(150, 100)[1]));
+        assert_eq!(over(Tool::Eraser).get_pixel(150, 100), &Rgba([255; 4]));
+        assert!(over(Tool::Magnify).get_pixel(150, 103)[1] < 70, "twice as thick");
+    }
+
+    #[test]
+    fn only_effects_that_something_changed_below_are_made_again() {
+        let ctx = egui::Context::default();
+        let shot = shot();
+        let mut marks = vec![mark(Tool::Pixels, (20.0, 20.0), (60.0, 60.0)), mark(Tool::Marker, (40.0, 40.0), (90.0, 60.0)), mark(Tool::Blur, (80.0, 50.0), (120.0, 90.0)), mark(Tool::Blur, (200.0, 150.0), (240.0, 190.0))];
+        let first = patches(&ctx, &shot, &marks, &[]);
+        let same = |a: &[Option<Patch>], b: &[Option<Patch>]| a.iter().zip(b).map(|(a, b)| Arc::ptr_eq(&a.as_ref().unwrap().change, &b.as_ref().unwrap().change)).collect::<Vec<_>>();
+        assert_eq!(same(&first, &patches(&ctx, &shot, &marks, &first)), [true; 4]);
+        // The third doesn't touch the first, but the one between them.
+        marks[0].style.size = 6.0;
+        let then = patches(&ctx, &shot, &marks, &first);
+        assert_eq!(same(&first, &then), [false, false, false, true]);
+        let fresh = patches(&ctx, &shot, &marks, &[]);
+        assert!(then.iter().zip(&fresh).all(|(a, b)| a.as_ref().unwrap().change.picture == b.as_ref().unwrap().change.picture));
+    }
+
+    #[test]
+    fn nothing_that_is_drawn_is_out_of_a_marks_reach() {
+        let plain = RgbaImage::from_pixel(1400, 900, Rgba([0, 0, 0, 255]));
+        for tool in Tool::DRAWS.into_iter().filter(|tool| *tool != Tool::Spot && *tool != Tool::Select) {
+            for size in Style::sizes(tool).iter().copied().chain([4.0]) {
+                for words in ["WWWW\nW\nWWWWWWWW", "W W W W W W W W W W W W W W W W W W W"] {
+                    let style = Style { size, colour: [255; 4], fill: [255; 4], shadow: false, ..Style::of(tool) };
+                    let mark = Mark { to: pos2(560.0, 460.0), words: if tool == Tool::Step { "100" } else { words }.into(), style, ..Mark::new(tool, pos2(500.0, 400.0), style) };
+                    let around = mark.reach();
+                    let done = bake(&plain, &Cut::Square(Box2::new(0, 0, 1400, 900)), &[mark]);
+                    assert!(done.enumerate_pixels().all(|(x, y, dot)| dot[0] == 0 || around.holds(x as i32, y as i32)), "{tool:?} {size} {around:?}");
+                }
+            }
+        }
     }
 
     #[test]

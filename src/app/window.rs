@@ -116,7 +116,7 @@ impl App {
 
     fn window_inside(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let all = Rect::from_min_size(Pos2::ZERO, WINDOW);
+        let all = Rect::from_min_size(Pos2::ZERO, self.window_size(&ctx));
         ui.painter().rect_filled(all, 0.0, look::PANEL);
         if ui.interact(all, Id::unique("window"), Sense::drag()).drag_started_by(PointerButton::Primary) {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -158,8 +158,11 @@ impl App {
         let painter = ui.painter();
         painter.rect_filled(side, 0.0, BAR);
         painter.vline(side.right() - 0.5, side.y_range(), Stroke::new(1.0, white(14)));
-        write(painter, pos2(18.0, 33.0), NAME, bold(16.0), 100.0, TEXT);
-        let place = |top: f32| Rect::from_min_size(pos2(10.0, top), vec2(SIDE - 21.0, 34.0));
+        // On the lowest of screens it's all a little closer together.
+        let close = (side.height() / 450.0).min(1.0);
+        write(painter, pos2(18.0, 33.0 * close), NAME, bold(16.0), 100.0, TEXT);
+        let place = |top: f32| Rect::from_min_size(pos2(10.0, top * close), vec2(SIDE - 21.0, 34.0 * close));
+        let foot = side.height() / close;
         // What's found is from all of them, so none is lit.
         let now = self.panel.as_ref().filter(|panel| panel.section == Section::Shots || panel.search.is_empty()).map(|panel| panel.section);
         let many = self.shots.all.len();
@@ -172,9 +175,9 @@ impl App {
             (Section::Files, 257.0, Icon::Folder, LEAF, "Files", String::new()),
             (Section::Keys, 293.0, Icon::Keys, PINK, "Keys", String::new()),
             (Section::General, 329.0, Icon::Sliders, GREY, "General", String::new()),
-            (Section::About, 500.0, Icon::Info, GREY, "About", String::new()),
+            (Section::About, foot - 80.0, Icon::Info, GREY, "About", String::new()),
         ];
-        painter.hline(20.0..=SIDE - 21.0, 104.5, Stroke::new(1.0, white(16)));
+        painter.hline(20.0..=SIDE - 21.0, 104.5 * close, Stroke::new(1.0, white(16)));
         for (section, top, icon, colour, words, end) in rows {
             let rect = place(top);
             let answer = press(ui, rect, Id::unique(("section", section)), words);
@@ -197,7 +200,7 @@ impl App {
                 self.sound(Sound::Page);
             }
         }
-        let rect = place(536.0);
+        let rect = place(foot - 44.0);
         let answer = press(ui, rect, Id::unique("quit"), "Quit Snap");
         let lit = near(&ctx, &answer);
         glow(painter, rect, 9.0, 12, lit);
@@ -221,7 +224,7 @@ impl App {
         let Some(panel) = &mut self.panel else { return };
         let search = search_field(ui, room, panel, "Search, also in the text", true);
         let shots: Vec<Shot> = self.shots.all.iter().filter(|shot| shot.has(&search)).cloned().collect();
-        let list = Rect::from_min_max(pos2(room.left(), TOP), pos2(room.right(), WINDOW.y - EDGE));
+        let list = Rect::from_min_max(pos2(room.left(), TOP), pos2(room.right(), room.bottom() - EDGE));
         if shots.is_empty() {
             return nothing(ui, room);
         }
@@ -264,15 +267,22 @@ impl App {
                 draw(inside.painter(), spot.center(), icon, 14.0, 1.5, QUIET.lerp_to_gamma(TEXT, lit));
                 answer.clicked()
             };
-            if place(11.0, Icon::Trash, "To the Recycle Bin") {
-                self.throw(&shot.file);
-            }
-            if place(36.0, Icon::Folder, "Show in folder") {
-                self.machine.show(&shot.file);
-            }
             let mut back = 54.0;
+            if shot.gone {
+                if place(11.0, Icon::Trash, "Forget it") {
+                    self.forget_link(&shot.file);
+                }
+                back -= 25.0;
+            } else {
+                if place(11.0, Icon::Trash, "To the Recycle Bin") {
+                    self.throw(&shot.file);
+                }
+                if place(36.0, Icon::Folder, "Show in folder") {
+                    self.machine.show(&shot.file);
+                }
+            }
             if shot.can_undo(now) {
-                if place(61.0, Icon::Unlink, "Take it offline") {
+                if place(back + 7.0, Icon::Unlink, "Take it offline") {
                     self.take_offline(&shot.file);
                 }
                 back += 25.0;
@@ -286,7 +296,7 @@ impl App {
     }
 
     fn no_shots(&mut self, ui: &egui::Ui, room: Rect) {
-        let middle = pos2(room.center().x, 236.0);
+        let middle = pos2(room.center().x, (room.bottom() - 170.0).min(236.0));
         let painter = ui.painter();
         // A few empty frames with the app's own in front.
         for (by, wide, strong) in [(-118.0, 128.0, 15), (118.0, 128.0, 15), (0.0, 168.0, 34)] {
@@ -306,7 +316,7 @@ impl App {
 
     fn about_page(&mut self, ui: &egui::Ui, room: Rect) {
         let painter = ui.painter();
-        let middle = pos2(room.center().x, 172.0);
+        let middle = pos2(room.center().x, (room.bottom() - 318.0).min(172.0));
         mark(painter, middle, 88.0);
         write_mid(painter, middle + vec2(0.0, 72.0), NAME, bold(22.0), 200.0, TEXT);
         write_mid(painter, middle + vec2(0.0, 96.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
