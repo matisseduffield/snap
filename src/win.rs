@@ -42,7 +42,7 @@ mod scroll;
 mod web;
 
 #[doc(hidden)]
-pub use film::mp4_sink;
+pub use film::{mp4_sink, mp4_spending};
 
 pub(crate) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()

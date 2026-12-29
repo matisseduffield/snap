@@ -4,12 +4,16 @@
 use super::*;
 use crate::film::{
     Sink,
-    dots::{bits, nv12},
+    dots::{Spend, bits, nv12},
     tones::{RATE, lasts},
 };
 use std::sync::{Condvar, OnceLock};
 use windows::{
-    Win32::{Foundation::E_NOTIMPL, Media::MediaFoundation::*},
+    Win32::{
+        Foundation::E_NOTIMPL,
+        Media::MediaFoundation::*,
+        System::Variant::{VT_UI4, VT_UI8},
+    },
     core::{Error, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Result as Done, implement},
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -154,7 +158,7 @@ impl IMFAsyncCallback_Impl for Through_Impl {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct How { pub wide: u32, pub high: u32, pub rate: u32, pub quality: u32, pub sound: bool }
+pub(super) struct How { pub wide: u32, pub high: u32, pub rate: u32, pub quality: u32, pub sound: bool, pub spend: Spend }
 
 /// Whether the graphics card made a proper video of this size and rate, once it's been tried.
 static TRIED: Mutex<Vec<(How, bool)>> = Mutex::new(Vec::new());
@@ -179,6 +183,8 @@ pub(super) struct Mp4 {
     how: How,
     /// The graphics card does the work.
     pub hard: bool,
+    /// It spends its bits as it was asked to.
+    pub heeds: bool,
     /// The newest frame. It's written when it's known how long it's there.
     last: Option<(IMFMediaBuffer, i64)>,
     waiting: Arc<Waiting>,
@@ -187,6 +193,20 @@ pub(super) struct Mp4 {
 
 // Media Foundation's parts may be used from any thread, and this is only ever used by one at a time.
 unsafe impl Send for Mp4 {}
+
+/// What the encoder itself says one of its settings is.
+fn told(writer: &IMFSinkWriter, stream: u32, what: &GUID) -> Option<u64> {
+    let codec: ICodecAPI = made(|to| unsafe { writer.GetServiceForStream(stream, &GUID::zeroed(), &ICodecAPI::IID, to).into() }).ok()?;
+    let value = unsafe { codec.GetValue(what) }.ok()?;
+    unsafe {
+        let inner = &value.Anonymous.Anonymous;
+        match inner.vt {
+            VT_UI4 => Some(inner.Anonymous.ulVal.into()),
+            VT_UI8 => Some(inner.Anonymous.ullVal),
+            _ => None,
+        }
+    }
+}
 
 fn ticks(at: Duration) -> i64 {
     (at.as_nanos() / 100) as i64
@@ -248,13 +268,38 @@ impl Mp4 {
             into.SetUINT32(&MF_MT_SAMPLE_SIZE, how.wide * how.high * 3 / 2)?;
             into.SetUINT32(&MF_MT_FIXED_SIZE_SAMPLES, 1)?;
             into.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;
-            // A whole picture every two seconds, so that a player can jump about in it.
             let wish = on.attributes()?;
-            wish.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32)?;
-            wish.SetUINT32(&CODECAPI_AVEncMPVGOPSize, how.rate * 2)?;
+            let mode = if matches!(how.spend, Spend::Even(_)) { eAVEncCommonRateControlMode_Quality } else { eAVEncCommonRateControlMode_UnconstrainedVBR };
+            wish.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, mode.0 as u32)?;
+            // A whole picture every five seconds, so that a player can jump about in it. On a still screen those are nearly all there is
+            // in the file: with one every two seconds it was almost three times as big.
+            wish.SetUINT32(&CODECAPI_AVEncMPVGOPSize, how.rate * 5)?;
+            // How fine it gets comes last, so that an encoder that won't have it can still be asked for the rest.
+            let fine = match how.spend {
+                Spend::All => None,
+                Spend::Floor(step) => {
+                    wish.SetUINT32(&CODECAPI_AVEncVideoMinQP, step)?;
+                    Some(&CODECAPI_AVEncVideoMinQP)
+                }
+                Spend::Even(step) => {
+                    wish.SetUINT64(&CODECAPI_AVEncVideoEncodeQP, step.into())?;
+                    Some(&CODECAPI_AVEncVideoEncodeQP)
+                }
+            };
             if writer.SetInputMediaType(video, &into, &wish).is_err() {
-                writer.SetInputMediaType(video, &into, None)?;
+                if let Some(fine) = fine {
+                    wish.DeleteItem(fine)?;
+                }
+                if writer.SetInputMediaType(video, &into, &wish).is_err() {
+                    writer.SetInputMediaType(video, &into, None)?;
+                }
             }
+
+            let heeds = match how.spend {
+                Spend::All => true,
+                Spend::Floor(step) => told(&writer, video, &CODECAPI_AVEncVideoMinQP) == Some(step.into()),
+                Spend::Even(_) => told(&writer, video, &CODECAPI_AVEncCommonRateControlMode) == Some(eAVEncCommonRateControlMode_Quality.0 as u64),
+            };
 
             let mut sound = 0;
             if how.sound {
@@ -275,7 +320,7 @@ impl Mp4 {
                 writer.SetInputMediaType(sound, &into, None)?;
             }
             writer.BeginWriting()?;
-            Ok(Self { writer, stream, video, sound, how, hard, last: None, waiting: Arc::default(), on })
+            Ok(Self { writer, stream, video, sound, how, hard, heeds, last: None, waiting: Arc::default(), on })
         }
     }
 

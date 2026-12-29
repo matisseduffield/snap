@@ -34,6 +34,7 @@ Rust 1.95 or newer: `cargo build --release`. The program is `target\release\snap
 `cargo run --example upload_here` is a small place for pictures on your own PC, to try links without sending anything anywhere.
 
 On Windows, `cargo run --example film_check` records without showing anything and says what came of it. With `-- --window` it opens a small window of its own and records that.
+`cargo run --release --example film_sizes` tells how big videos of made-up frames get and how close they stay to them, for each way to spend the bits.
 
 In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.
 

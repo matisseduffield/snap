@@ -4,7 +4,7 @@ use super::*;
 use crate::film::{
     Made, Reel, Sink,
     clock::{Clock, number, place},
-    dots::{RING, Shrink, Size, cover, picture, ring, size},
+    dots::{RING, Shrink, Size, Spend, cover, finest, picture, ring, size},
     hide::{Cover, Hiding},
     tones::RATE,
 };
@@ -340,9 +340,15 @@ fn write(shared: &Shared, wanted: &Wanted, size: Size, part: &Path, tell: &mpsc:
 
 /// A video file that frames and sound can be put into, and whether the graphics card may help. Also there for `examples/film_check.rs`.
 pub fn mp4_sink(file: &Path, (wide, high): (u32, u32), rate: u32, quality: u32, sound: bool) -> Result<(Box<dyn Sink>, bool), String> {
-    let made = mp4::Mp4::new(file, mp4::How { wide, high, rate, quality, sound })?;
-    let hard = made.hard;
-    Ok((Box::new(made), hard))
+    let made = mp4_spending(file, (wide, high), rate, quality, sound, Spend::Floor(finest(quality)))?;
+    Ok((made.0, made.1))
+}
+
+/// The same with another way to spend its bits. Also tells whether the encoder heeds that.
+pub fn mp4_spending(file: &Path, (wide, high): (u32, u32), rate: u32, quality: u32, sound: bool, spend: Spend) -> Result<(Box<dyn Sink>, bool, bool), String> {
+    let made = mp4::Mp4::new(file, mp4::How { wide, high, rate, quality, sound, spend })?;
+    let (hard, heeds) = (made.hard, made.heeds);
+    Ok((Box::new(made), hard, heeds))
 }
 
 impl Rolling for Running {

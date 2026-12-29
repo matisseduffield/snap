@@ -287,6 +287,9 @@ mod check {
             }
             let (mut data, mut long) = (null_mut(), 0);
             memory.Lock(&mut data, None, Some(&mut long))?;
+            // Its rows may be filled up to whole blocks of 16, which only shows in how much there is.
+            let full = |many: u32| many.next_multiple_of(16);
+            let row = if long == full(wide) * 4 * full(high) { full(wide) as i32 * 4 * row.signum() } else { row };
             let each = row.unsigned_abs();
             let found = (each >= wide * 4 && long >= each * high).then(|| look(if row < 0 { data.add((each * (long / each - 1)) as usize) } else { data }, row));
             memory.Unlock()?;

@@ -45,6 +45,23 @@ pub fn bits(wide: u32, high: u32, rate: u32, quality: u32) -> u32 {
     (f64::from(wide) * f64::from(high) * frames * each).clamp(400_000.0, 100_000_000.0) as u32
 }
 
+/// How a video spends its bits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spend {
+    /// All that `bits` allows, whether anything moves or not.
+    All,
+    /// At most those, and no frame finer than this. That's H.264's own scale: 0 is every dot as it was, 51 the coarsest, and 6 more
+    /// are half the bits. A still screen then takes little, and a wild one no more than it's allowed.
+    Floor(u32),
+    /// Every frame just as fine, whatever it takes.
+    Even(u32),
+}
+
+/// How fine a frame gets at most. What's finer than that can't be seen.
+pub fn finest(quality: u32) -> u32 {
+    (23.0 - (f64::from(quality.min(100)) - 70.0) * 6.0 / 25.0).round().min(28.0) as u32
+}
+
 /// For each new dot, the first old one it covers and how much of each counts, 256 together.
 fn shares(from: usize, to: usize) -> Vec<(usize, Vec<u16>)> {
     let one = |at: usize| {
@@ -195,6 +212,11 @@ mod tests {
         assert!(bits(2560, 1440, 30, 70) > usual && bits(1920, 1080, 60, 70) > usual && bits(1920, 1080, 30, 80) > usual);
         assert!(bits(1920, 1080, 60, 70) < usual * 2);
         assert_eq!((bits(20, 20, 5, 0), bits(4096, 2304, 144, 100)), (400_000, 100_000_000));
+    }
+
+    #[test]
+    fn a_better_quality_may_be_finer() {
+        assert_eq!([0, 40, 70, 95, 100].map(finest), [28, 28, 23, 17, 16]);
     }
 
     #[test]
