@@ -52,6 +52,12 @@ fn bytes_of(taken: &Taken, prefs: &Prefs, place: Place) -> Result<(Vec<u8>, &'st
         let picture = image::load_from_memory(&bytes).map_err(|_| opens)?.to_rgba8();
         (bytes, ending) = (encode(&picture, Format::Jpg, prefs.quality)?, "jpg");
     }
+    if ending == "png" && prefs.link_small && place.takes_webp()
+        && let Some(less) = image::load_from_memory(&bytes).ok().and_then(|picture| snap::small::webp(&picture.to_rgba8()))
+        && less.len() < bytes.len()
+    {
+        (bytes, ending) = (less, "webp");
+    }
     let most = place.most(ending)?;
     if bytes.len() > most { too_big(most) } else { Ok((bytes, ending)) }
 }

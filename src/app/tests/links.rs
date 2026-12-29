@@ -183,6 +183,22 @@ fn each_place_makes_a_link_its_own_way() {
 }
 
 #[test]
+fn smaller_files_only_go_where_somebody_wants_them_and_the_saved_one_stays() {
+    for (place, small, webp) in [(Place::Custom, true, true), (Place::Storage, true, true), (Place::Custom, false, false), (Place::ImgBb, true, false)] {
+        let mut screen = at(place, |prefs| prefs.link_small = small);
+        shot(&mut screen);
+        press_link(&mut screen);
+        screen.until(|app| !app.shots.all[0].link.is_empty());
+        let did = screen.pc.take();
+        let sent = did.iter().find_map(|did| match did { Did::Sent(ask) => Some(&ask.body), _ => None }).unwrap();
+        let has = |words: &[u8]| sent.windows(words.len()).any(|part| part == words);
+        assert_eq!((has(b"WEBPVP8L"), has(b"\x89PNG")), (webp, !webp), "{place:?}");
+        let file = screen.app.shots.all[0].file.clone();
+        assert!(std::fs::read(file).unwrap().starts_with(b"\x89PNG"));
+    }
+}
+
+#[test]
 fn snap_takes_it_back_itself_where_it_can() {
     let mut screen = at(Place::Storage, |_| {});
     shot(&mut screen);

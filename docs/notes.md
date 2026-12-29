@@ -7,7 +7,7 @@
 - **Click** the icon for the popup: every way to take a shot or record, the last ones, and what happens after a shot. **Right-click** for the menu.
 - After a shot a small card shows it, with drawing, copying, reading its text, pinning it on the screen and opening its folder.
 - While drawing on a shot that was taken, **C** crops it: **drag** the frame, **Enter** to crop, **Esc** to go back. What's cropped off stays there until you're done, so a crop can be made wider again.
-- **Link to share**, in the settings, is off until you choose who keeps the pictures: ImgBB, Catbox or Imgur, and under Advanced options a storage of your own (Cloudflare R2 and others that work like Amazon S3) or any address that takes files. **Test** sends a small made-up picture first. Then the card and the list have a link button, and a switch makes one for each shot. Anyone with the link can see the picture. **Take it offline** in the list deletes it, or opens the page that does, where the place allows it.
+- **Link to share**, in the settings, is off until you choose who keeps the pictures: ImgBB, Catbox or Imgur, and under Advanced options a storage of your own (Cloudflare R2 and others that work like Amazon S3) or any address that takes files. **Test** sends a small made-up picture first. Then the card and the list have a link button, and a switch makes one for each shot. For those two, **Smaller files for links** sends a PNG as a WebP: a shot of a screen stays the same to the last dot, one of a game or a photo looks the same. Anyone with the link can see the picture. **Take it offline** in the list deletes it, or opens the page that does, where the place allows it.
 - **Custom** also opens ShareX's custom uploader files (`.sxcu`), if they send a file and want no words typed in between. Nothing in such a file is run, and the page shows where it sends to before you use it.
 - Every job can have two keys. They're changed in the settings, under Keys.
 
@@ -19,6 +19,7 @@
 - `reading.rs` cuts a long picture into parts that Windows can read, and `win.rs` has them read.
 - `film.rs` and `win/film.rs` record, `gif.rs` writes GIFs, `scroll.rs` puts a long page together.
 - Videos are MP4 files, made by Windows' own encoder (Media Foundation). Nothing else is needed or installed.
+- `small` packs a picture for a link with Google's encoder, which needs a C compiler (the one Rust already needs on Windows will do).
 - `share` is what's sent to each place to make a link and what comes back, `win/web.rs` sends it, `src/app/link.rs` decides when, and `src/app/settings/places.rs` is its page. Keys are locked with Windows' own data protection, in `places.key` beside the settings. The name of the file isn't sent. Only https is used, except for an address in your own house.
 - The signatures in the tests of `share/storage.rs` were made with Amazon's own botocore, with a made-up key and a fixed time, so they check ours against theirs.
 - `popup` is shared with the other apps: the icon, placing the popup, movement, colours, lines and fonts.

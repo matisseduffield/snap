@@ -90,7 +90,7 @@ pub fn send(what: &Ask, sent: &dyn Fn(u32)) -> Result<Answer, String> {
             // Only as much as is there: it would wait until all of `part` is full.
             let (mut there, mut many) = (0, 0);
             went(WinHttpQueryDataAvailable(ask.0, &mut there))?;
-            went(WinHttpReadData(ask.0, part.as_mut_ptr().cast(), there.min(part.len() as u32), &mut many))?;
+            went(WinHttpReadData(ask.0, part.as_mut_ptr().cast(), there.min((LONGEST - answer.body.len()).min(part.len()) as u32), &mut many))?;
             if many == 0 {
                 break;
             }

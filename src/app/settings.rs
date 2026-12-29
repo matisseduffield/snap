@@ -55,6 +55,7 @@ fn also(words: &str) -> &'static str {
         "Where links are made" => "upload share online imgur imgbb catbox cloudflare s3 storage key account custom sharex sxcu",
         "Make a link for each shot" => "upload share online automatically url",
         "Copy the link, not the picture" => "url clipboard upload share",
+        "Smaller files for links" => "compress webp size space upload share",
         "Links last" => "expire delete online days upload share",
         "Folder" => "path location place where saved save",
         "Folders inside it" => "subfolder sort date",

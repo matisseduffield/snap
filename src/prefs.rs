@@ -164,6 +164,8 @@ pub struct Prefs {
     pub link_days: u32,
     /// One that's made by itself takes the place of the picture on the clipboard.
     pub link_first: bool,
+    /// A PNG goes there as a WebP, which is far smaller. Not every place takes those, so it's off until somebody wants it.
+    pub link_small: bool,
 
     // Text and colours
     pub join: bool,
@@ -205,7 +207,7 @@ impl Default for Prefs {
             pin_edge: true, pin_shadow: true, pin_solid: 100, pin_step: 10,
             film_rate: 30, film_quality: 70, film_scale: 100, film_sound: true, film_mic: false, film_pointer: true, film_clicks: false, film_wait: 0, film_most: 0,
             gif_rate: 15, gif_quality: 80, gif_scale: 100, scroll_top: false, scroll_most: 20_000,
-            link_to: None, link_days: 30, link_first: false,
+            link_to: None, link_days: 30, link_first: false, link_small: false,
             join: false, find_words: true, code: Code::Hex,
             // The one with the picture on it, and Page Up with others.
             keys: vec![

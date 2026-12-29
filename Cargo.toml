@@ -3,7 +3,7 @@ members = [".", "popup", "renew"]
 
 [package]
 name = "snap"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 description = "Takes screenshots, and what happens after"
 license = "MIT"
@@ -18,6 +18,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hmac = "0.13"
 sha2 = "0.11"
+# Google's own encoder. What's written in Rust alone makes files two to three times as big.
+libwebp-sys = "0.14"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -39,6 +41,7 @@ eframe = { version = "0.38", default-features = false, features = ["x11"] }
 # Only so that the tests can look at the finished file with someone else's eyes.
 [dev-dependencies]
 renew = { path = "renew", features = ["pretend"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 gif = { version = "0.14", default-features = false, features = ["std"] }
 
 [build-dependencies]

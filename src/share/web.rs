@@ -130,6 +130,7 @@ pub fn kind_of(ending: &str) -> &'static str {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
+        "webp" => "image/webp",
         "mp4" => "video/mp4",
         _ => "application/octet-stream",
     }

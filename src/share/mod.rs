@@ -61,6 +61,11 @@ impl Place {
         }
     }
 
+    /// The two that somebody runs or pays for themselves, where every byte counts and nobody else decides what's let in.
+    pub fn takes_webp(self) -> bool {
+        matches!(self, Self::Storage | Self::Custom)
+    }
+
     /// Where somebody gets what it wants.
     pub fn page(self) -> Option<&'static str> {
         match self {

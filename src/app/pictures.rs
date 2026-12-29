@@ -334,6 +334,7 @@ fn pictures() {
                         screen.wait(0.6);
                         save(&format!("k4 {place:?}"), &screen);
                     }
+                    screen.app.prefs.link_small = true;
                     screen.app.desk().unwrap().place = Place::Storage;
                     screen.app.use_place();
                     screen.app.toast = None;

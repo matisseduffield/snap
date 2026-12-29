@@ -79,6 +79,9 @@ impl App {
                 rows.off = !on;
                 rows.switch(Icon::Copy, VIOLET, "Copy the link, not the picture", &mut self.prefs.link_first);
                 rows.off = false;
+                if place.takes_webp() {
+                    rows.switch(Icon::Layers, TEAL, "Smaller files for links", &mut self.prefs.link_small);
+                }
                 if !place.days().is_empty() {
                     rows.choose(Icon::Calendar, BLUE, "Links last", place.days(), &mut self.prefs.link_days);
                 }
