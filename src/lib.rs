@@ -2,6 +2,7 @@
 
 pub mod bake;
 pub mod crop;
+pub mod cut;
 pub mod disk;
 pub mod effects;
 pub mod film;

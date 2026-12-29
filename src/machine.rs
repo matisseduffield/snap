@@ -1,7 +1,8 @@
 //! The PC as Snap sees it. `win.rs` is the real one; here is one that isn't there, for tests and pictures.
 
 use crate::{
-    film::{Made, Rolling, Wanted},
+    cut::{About, Dots, Piece, Source},
+    film::{Made, Reel, Rolling, Sink, Wanted},
     keys::{Combo, Heard, Job},
     marks::Box2,
     names::When,
@@ -156,6 +157,10 @@ pub trait Machine: Send + Sync {
     fn pointer(&self) -> (i32, i32);
     /// Starts recording. What keeps it from starting is said here, and what goes wrong later by the recording itself.
     fn film(&self, wanted: Wanted) -> Result<Box<dyn Rolling>, String>;
+    /// Reads a finished recording back. It stays on the thread that opened it.
+    fn look_into(&self, file: &Path) -> Result<Box<dyn Source>, String>;
+    /// What makes another one like it.
+    fn sink(&self, file: &Path, reel: Reel, about: About, quality: u32) -> Result<Box<dyn Sink>, String>;
     /// A thin line around a part of the desktop, in this colour, that's on no picture and in nobody's way. None takes it away.
     fn edge(&self, around: Option<(Box2, [u8; 3])>);
     /// Only the picture of a part of the desktop, without the pointer.
@@ -374,6 +379,15 @@ impl Machine for MadeUp {
         let first = image::imageops::crop_imm(&self.grab.picture, wanted.area.left.max(0) as u32, wanted.area.top.max(0) as u32, wanted.area.wide() as u32, wanted.area.high() as u32).to_image();
         Ok(Box::new(MadeUpFilm { wanted, first, did: self.did.clone() }))
     }
+    fn look_into(&self, file: &Path) -> Result<Box<dyn Source>, String> {
+        let now = std::fs::read(file).map_err(|e| e.to_string())?;
+        // What's left of one that was cut is as long as it says.
+        let long = String::from_utf8_lossy(&now).strip_prefix("cut ").and_then(|long| long.parse().ok()).unwrap_or(7000);
+        Ok(Box::new(MadeUpBack { picture: self.grab.picture.clone(), long: Duration::from_millis(long), at: 0 }))
+    }
+    fn sink(&self, file: &Path, _: Reel, _: About, _: u32) -> Result<Box<dyn Sink>, String> {
+        Ok(Box::new(MadeUpSink(file.into())))
+    }
     fn pointer(&self) -> (i32, i32) {
         let moved = self.did.lock().unwrap().iter().rev().find_map(|did| if let Did::Moved(x, y) = did { Some((*x, *y)) } else { None });
         moved.unwrap_or((self.grab.origin.0 + self.grab.pointer.0, self.grab.origin.1 + self.grab.pointer.1))
@@ -423,6 +437,40 @@ impl Rolling for MadeUpFilm {
     fn stop(self: Box<Self>) -> Result<Made, String> {
         crate::disk::write(&self.wanted.to, b"made up")?;
         Ok(Made { wide: self.first.width(), high: self.first.height(), long: self.long(), bytes: 7, file: self.wanted.to, first: self.first, but: None })
+    }
+}
+
+/// It goes slowly down what's on the screen, ten frames a second.
+struct MadeUpBack { picture: RgbaImage, long: Duration, at: u64 }
+
+impl Source for MadeUpBack {
+    fn about(&self) -> About {
+        About { wide: self.picture.width() & !1, high: self.picture.height() / 2 & !1, long: self.long, rate: 10, sound: false }
+    }
+    fn seek(&mut self, to: Duration) -> Result<(), String> {
+        self.at = to.as_millis() as u64 / 100;
+        Ok(())
+    }
+    fn next(&mut self) -> Result<Option<Piece>, String> {
+        let (about, at) = (self.about(), Duration::from_millis(self.at * 100));
+        if at >= self.long {
+            return Ok(None);
+        }
+        self.at += 1;
+        let down = (at.as_secs_f32() / 7.0 * about.high as f32) as u32;
+        let seen = image::imageops::crop_imm(&self.picture, 0, down.min(self.picture.height() - about.high), about.wide, about.high).to_image();
+        Ok(Some(Piece::Frame(Dots::Plain(seen.pixels().flat_map(|dot| [dot.0[2], dot.0[1], dot.0[0], 255]).collect()), at)))
+    }
+}
+
+struct MadeUpSink(PathBuf);
+
+impl Sink for MadeUpSink {
+    fn frame(&mut self, _: &[u8], _: Duration) -> Result<(), String> {
+        Ok(())
+    }
+    fn finish(self: Box<Self>, long: Duration) -> Result<(), String> {
+        std::fs::write(&self.0, format!("cut {}", long.as_millis())).map_err(|e| e.to_string())
     }
 }
 

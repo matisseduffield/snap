@@ -146,6 +146,8 @@ pub fn icon_button(ui: &egui::Ui, middle: Pos2, size: f32, icon: Icon, says: &st
 pub enum Kind {
     /// The one that's meant to be pressed.
     Main,
+    /// The same, on something that's mostly pictures.
+    Blue,
     Quiet,
     /// It takes something away.
     Danger,
@@ -161,6 +163,7 @@ pub fn button(ui: &egui::Ui, rect: Rect, id: Id, words: &str, icon: Option<Icon>
     let down = motion::turn(ctx, id.with("down"), answer.is_pointer_button_down_on(), 0.08);
     let (fill, ink) = match kind {
         Kind::Main => (white(22).lerp_to_gamma(TEXT.lerp_to_gamma(Color32::from_rgb(0xD8, 0xDB, 0xDE), lit), ready), white(90).lerp_to_gamma(look::PANEL, ready)),
+        Kind::Blue => (white(22).lerp_to_gamma(BLUE.lerp_to_gamma(Color32::WHITE, 0.12 * lit), ready), white(90).lerp_to_gamma(Color32::WHITE, ready)),
         Kind::Quiet => (white((26.0 + 14.0 * lit) as u8), TEXT),
         Kind::Danger => (RED.gamma_multiply(0.16 + 0.1 * lit), WARM),
     };

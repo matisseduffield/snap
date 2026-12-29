@@ -7,14 +7,13 @@ use crate::film::{
     dots::{Spend, bits, nv12},
     tones::{RATE, lasts},
 };
-use std::sync::{Condvar, OnceLock};
+use std::{sync::OnceLock, time::Instant};
 use windows::{
     Win32::{
-        Foundation::E_NOTIMPL,
         Media::MediaFoundation::*,
         System::Variant::{VT_UI4, VT_UI8},
     },
-    core::{Error, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Result as Done, implement},
+    core::{Error, GUID, HRESULT, HSTRING, Interface, PCWSTR, Result as Done},
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 
@@ -28,10 +27,10 @@ struct Parts {
     attributes: unsafe extern "system" fn(*mut Raw, u32) -> HRESULT,
     kind: Make,
     sample: Make,
-    tracked: Make,
     memory: unsafe extern "system" fn(u32, *mut Raw) -> HRESULT,
     file: unsafe extern "system" fn(MF_FILE_ACCESSMODE, MF_FILE_OPENMODE, MF_FILE_FLAGS, PCWSTR, *mut Raw) -> HRESULT,
     writer: unsafe extern "system" fn(PCWSTR, Raw, Raw, *mut Raw) -> HRESULT,
+    reader: unsafe extern "system" fn(PCWSTR, Raw, *mut Raw) -> HRESULT,
 }
 
 fn parts() -> Option<&'static Parts> {
@@ -51,10 +50,10 @@ fn parts() -> Option<&'static Parts> {
             attributes: part!(platform, c"MFCreateAttributes"),
             kind: part!(platform, c"MFCreateMediaType"),
             sample: part!(platform, c"MFCreateSample"),
-            tracked: part!(platform, c"MFCreateTrackedSample"),
             memory: part!(platform, c"MFCreateMemoryBuffer"),
             file: part!(platform, c"MFCreateFile"),
             writer: part!(files, c"MFCreateSinkWriterFromURL"),
+            reader: part!(files, c"MFCreateSourceReaderFromURL"),
         })
     };
     PARTS.get_or_init(find).as_ref()
@@ -67,10 +66,10 @@ fn made<T: Interface>(make: impl FnOnce(*mut Raw) -> HRESULT) -> Done<T> {
 }
 
 /// For as long as it's there, Media Foundation is on.
-struct On(&'static Parts);
+pub(super) struct On(&'static Parts);
 
 impl On {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         let parts = parts().ok_or("This Windows comes without its video parts. Add the Media Feature Pack in Windows’ settings, under Optional features.")?;
         unsafe { (parts.start)(MF_VERSION, MFSTARTUP_LITE) }.ok().map_err(|e| say(&e))?;
         Ok(Self(parts))
@@ -80,7 +79,13 @@ impl On {
         made(|to| unsafe { (self.0.attributes)(to, 8) })
     }
 
-    fn kind(&self, major: &GUID, sub: &GUID) -> Done<IMFMediaType> {
+    /// What takes a video apart again.
+    pub(super) fn reader(&self, file: &Path) -> Done<IMFSourceReader> {
+        let name = HSTRING::from(file.as_os_str());
+        made(|to| unsafe { (self.0.reader)(PCWSTR(name.as_ptr()), null_mut(), to) })
+    }
+
+    pub(super) fn kind(&self, major: &GUID, sub: &GUID) -> Done<IMFMediaType> {
         let kind: IMFMediaType = made(|to| unsafe { (self.0.kind)(to) })?;
         unsafe {
             kind.SetGUID(&MF_MT_MAJOR_TYPE, major)?;
@@ -118,45 +123,6 @@ fn say(e: &Error) -> String {
     }
 }
 
-/// How many frames are on their way to the file. They're counted, as Windows takes more than it can get done.
-#[derive(Default)]
-struct Waiting { many: Mutex<usize>, less: Condvar }
-
-impl Waiting {
-    /// Waits until one more may go. False if nothing moves.
-    fn one_more(&self, most: usize) -> bool {
-        let Ok(many) = self.many.lock() else { return false };
-        match self.less.wait_timeout_while(many, Duration::from_secs(10), |many| *many >= most) {
-            Ok((mut many, late)) if !late.timed_out() => {
-                *many += 1;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn one_less(&self) {
-        if let Ok(mut many) = self.many.lock() {
-            *many = many.saturating_sub(1);
-        }
-        self.less.notify_all();
-    }
-}
-
-/// Windows calls this when it's done with a frame.
-#[implement(IMFAsyncCallback)]
-struct Through(Arc<Waiting>);
-
-impl IMFAsyncCallback_Impl for Through_Impl {
-    fn GetParameters(&self, _: *mut u32, _: *mut u32) -> Done<()> {
-        Err(E_NOTIMPL.into())
-    }
-    fn Invoke(&self, _: windows::core::Ref<IMFAsyncResult>) -> Done<()> {
-        self.0.one_less();
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct How { pub wide: u32, pub high: u32, pub rate: u32, pub quality: u32, pub sound: bool, pub spend: Spend }
 
@@ -187,7 +153,6 @@ pub(super) struct Mp4 {
     pub heeds: bool,
     /// The newest frame. It's written when it's known how long it's there.
     last: Option<(IMFMediaBuffer, i64)>,
-    waiting: Arc<Waiting>,
     on: On,
 }
 
@@ -320,7 +285,7 @@ impl Mp4 {
                 writer.SetInputMediaType(sound, &into, None)?;
             }
             writer.BeginWriting()?;
-            Ok(Self { writer, stream, video, sound, how, hard, heeds, last: None, waiting: Arc::default(), on })
+            Ok(Self { writer, stream, video, sound, how, hard, heeds, last: None, on })
         }
     }
 
@@ -339,21 +304,41 @@ impl Mp4 {
         Box::new(self).finish(long)
     }
 
+    /// Waits until one more frame may go to Windows, which takes more than it can get done. False if nothing moves.
+    ///
+    /// The writer itself is asked how far it is. Samples that say so themselves (MFCreateTrackedSample) would be the usual way,
+    /// but with them now and then a video ended the whole program in Windows' own parts, while the file was written.
+    fn one_more(&self) -> bool {
+        // Enough for any card, and never more than about a quarter of a gigabyte.
+        let most = ((256 << 20) / (self.how.wide as usize * self.how.high as usize * 3 / 2).max(1)).clamp(12, 32) as u64;
+        let (mut seen, mut since) = (None, Instant::now());
+        loop {
+            let mut is = MF_SINK_WRITER_STATISTICS { cb: size_of::<MF_SINK_WRITER_STATISTICS>() as u32, ..Default::default() };
+            if unsafe { self.writer.GetStatistics(self.video, &mut is) }.is_err() {
+                return false;
+            }
+            if is.qwNumSamplesReceived.saturating_sub(is.qwNumSamplesEncoded) < most {
+                return true;
+            }
+            if seen != Some(is.qwNumSamplesEncoded) {
+                (seen, since) = (Some(is.qwNumSamplesEncoded), Instant::now());
+            } else if since.elapsed() > Duration::from_secs(10) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Writes the newest frame, now that it's known until when it's there.
     fn pass(&mut self, until: i64) -> Result<(), String> {
         let Some((memory, at)) = self.last.take() else { return Ok(()) };
-        // All that may wait at once: enough for any card, and never more than about a quarter of a gigabyte.
-        let most = (256 << 20) / (self.how.wide as usize * self.how.high as usize * 3 / 2).max(1);
-        if !self.waiting.one_more(most.clamp(12, 32)) {
+        if !self.one_more() {
             remember(self.how, false);
             return Err("Windows got stuck making the video".into());
         }
         let write = || -> Done<()> {
             unsafe {
-                let tracked: IMFTrackedSample = made(|to| (self.on.0.tracked)(to)).inspect_err(|_| self.waiting.one_less())?;
-                let told: IMFAsyncCallback = Through(self.waiting.clone()).into();
-                tracked.SetAllocator(&told, None::<&IUnknown>).inspect_err(|_| self.waiting.one_less())?;
-                let sample: IMFSample = tracked.cast()?;
+                let sample: IMFSample = made(|to| (self.on.0.sample)(to))?;
                 sample.AddBuffer(&memory)?;
                 sample.SetSampleTime(at)?;
                 sample.SetSampleDuration((until - at).max(1))?;
@@ -374,6 +359,17 @@ impl Mp4 {
 }
 
 impl Sink for Mp4 {
+    fn ready(&mut self, dots: &[u8], at: Duration) -> Result<bool, String> {
+        let long = self.how.wide as usize * self.how.high as usize * 3 / 2;
+        if dots.len() != long {
+            return Err("That frame has the wrong size".into());
+        }
+        self.pass(ticks(at))?;
+        let memory = self.on.memory(long, |out| out.copy_from_slice(dots)).map_err(|e| self.failed(&e))?;
+        self.last = Some((memory, ticks(at)));
+        Ok(true)
+    }
+
     fn frame(&mut self, dots: &[u8], at: Duration) -> Result<(), String> {
         let (wide, high) = (self.how.wide as usize, self.how.high as usize);
         if dots.len() < wide * high * 4 {

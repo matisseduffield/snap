@@ -30,6 +30,7 @@ use std::{
 
 mod card;
 mod cover;
+mod cut;
 mod film;
 mod link;
 mod parts;
@@ -98,6 +99,10 @@ enum News {
     /// The recording with that number has begun.
     Rolls(u32, Result<Box<dyn Rolling>, String>),
     Filmed(Result<Made, String>),
+    /// A part of that recording was made a file of its own. Whether the whole one was on the clipboard.
+    Trimmed(PathBuf, bool, Result<Made, String>),
+    /// The whole one was thrown away, or it couldn't be.
+    Binned(PathBuf, bool),
     /// A scrolling shot is this high by now, and then it's done.
     Scrolled(u32),
     Tall(Result<Long, String>),
@@ -164,6 +169,8 @@ pub struct App {
     film: Option<Film>,
     /// How many recordings there were.
     films: u32,
+    /// Ends what's being cut right now.
+    cutting: Option<Arc<std::sync::atomic::AtomicBool>>,
     card: Option<Card>,
     /// Cards that still want an answer, and came while something else was open. They're next.
     held: Vec<Card>,
@@ -297,7 +304,7 @@ impl App {
             panel: None,
             cover: None,
             film: None,
-            films: 0,
+            films: 0, cutting: None,
             card: None,
             held: Vec::new(),
             busy: None,
@@ -634,6 +641,8 @@ impl App {
                 News::Carried(taken, done, first) => self.carried(taken, done, first),
                 News::Rolls(which, began) => self.rolls(which, began),
                 News::Filmed(made) => self.filmed(made),
+                News::Trimmed(file, copied, made) => self.trimmed(&file, copied, made),
+                News::Binned(file, gone) => self.binned(&file, gone),
                 News::Scrolled(high) => self.scrolled(high),
                 News::Tall(long) => self.tall(long),
                 News::Linked(sent, made) => self.was_linked(sent, made),
@@ -755,7 +764,7 @@ impl App {
             return;
         }
         match wish {
-            Wish::Play | Wish::Bin => {}
+            Wish::Play | Wish::Bin | Wish::Cut => {}
             Wish::Link => self.make_link(taken, true),
             Wish::Draw => self.draw_on(taken),
             Wish::Copy => self.aside(move |machine| News::Said(machine.copy_picture(&taken.picture, !prefs.to_clips).map(|()| "Copied"))),
@@ -1138,7 +1147,7 @@ impl App {
     /// Whether a new version can take over: not in the middle of a shot, a recording or an upload, and not while something that would be
     /// gone afterwards is on the screen.
     fn is_free(&self) -> bool {
-        let shows = self.cover.is_some() || self.card.is_some() || self.film.is_some() || !self.held.is_empty() || self.machine.has_pins();
+        let shows = self.cutting.is_some() || self.cover.is_some() || self.card.is_some() || self.film.is_some() || !self.held.is_empty() || self.machine.has_pins();
         !shows && self.busy.is_none_or(|since| since.elapsed() > Duration::from_secs(15)) && self.sending.is_empty() && self.asking.is_none() && Arc::strong_count(&self.saving) == 1
     }
 
@@ -1178,6 +1187,10 @@ impl App {
 
     /// Lets a shot that's being saved get to the disk, unless that takes forever.
     fn finish(&mut self) {
+        if let Some(stop) = &self.cutting {
+            // The whole one is still there.
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let since = Instant::now();
         // A long recording has more to write down.
         let most = Duration::from_secs(if self.film.is_some() { 60 } else { 10 });

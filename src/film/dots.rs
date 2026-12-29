@@ -134,6 +134,26 @@ pub fn nv12(dots: &[u8], wide: usize, high: usize, out: &mut [u8]) {
     }
 }
 
+/// One dot of a video as it's seen, red first.
+pub fn seen(bright: u8, blue: u8, red: u8) -> [u8; 3] {
+    let (y, u, v) = ((i32::from(bright) - 16) * 298, i32::from(blue) - 128, i32::from(red) - 128);
+    [y + 459 * v, y - 55 * u - 136 * v, y + 541 * u].map(|sum| ((sum + 128) >> 8).clamp(0, 255) as u8)
+}
+
+/// The other way round: a frame of a video as dots.
+pub fn from_nv12(dots: &[u8], wide: usize, high: usize) -> Vec<u8> {
+    let (bright, colour) = dots.split_at(wide * high);
+    let mut out = Vec::with_capacity(wide * high * 4);
+    for (y, row) in bright.chunks_exact(wide).enumerate() {
+        let colours = &colour[y / 2 * wide..][..wide];
+        for (x, bright) in row.iter().enumerate() {
+            let [r, g, b] = seen(*bright, colours[x & !1], colours[x | 1]);
+            out.extend([b, g, r, 255]);
+        }
+    }
+    out
+}
+
 /// Paints these parts over.
 pub fn cover(dots: &mut [u8], wide: u32, parts: &[Box2]) {
     let high = dots.len() as i32 / 4 / wide.max(1) as i32;

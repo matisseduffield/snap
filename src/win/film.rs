@@ -20,6 +20,7 @@ use windows_sys::Win32::{
     },
 };
 
+pub(super) mod back;
 mod mp4;
 mod screen;
 mod secret;

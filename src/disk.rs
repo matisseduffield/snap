@@ -44,6 +44,22 @@ pub fn opens(path: &Path) -> bool {
     fs::File::open(path).map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |_| true)
 }
 
+/// Waits until nobody has this file open. False if that takes too long.
+pub fn is_let_go(path: &Path, most: Duration) -> bool {
+    let mut how = fs::OpenOptions::new();
+    how.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut how, 0);
+    let since = std::time::Instant::now();
+    loop {
+        match how.open(path) {
+            Ok(_) => return true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound || since.elapsed() >= most => return false,
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+}
+
 /// A file that makes no sense any more is kept beside where the next one will be written.
 pub fn set_aside(path: &Path) {
     let _ = fs::copy(path, path.with_extension("broken"));

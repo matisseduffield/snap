@@ -1,7 +1,8 @@
 //! The real PC: its screens and windows, the clipboard, keys that work everywhere, and reading what's on a picture.
 
 use crate::{
-    film::{Rolling, Wanted},
+    cut::{About, Gif, Source},
+    film::{Reel, Rolling, Sink, Wanted},
     keys::{Combo, Heard, Job, Listener},
     machine::{Grab, Machine, Pane, PinLook, is_secret, most_zoom, secret_parts},
     marks::Box2,
@@ -672,6 +673,17 @@ impl Machine for Pc {
 
     fn film(&self, wanted: Wanted) -> Result<Box<dyn Rolling>, String> {
         film::start(wanted)
+    }
+
+    fn look_into(&self, file: &Path) -> Result<Box<dyn Source>, String> {
+        if file.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("gif")) { Ok(Box::new(Gif::open(file)?)) } else { Ok(Box::new(film::back::Back::open(file)?)) }
+    }
+
+    fn sink(&self, file: &Path, reel: Reel, about: About, quality: u32) -> Result<Box<dyn Sink>, String> {
+        match reel {
+            Reel::Video => film::mp4_sink(file, (about.wide, about.high), about.rate, quality, about.sound).map(|(sink, _)| sink),
+            Reel::Gif => Ok(Box::new(crate::gif::GifSink::new(file, about.wide, about.high, 100)?)),
+        }
     }
 
     fn dots(&self, area: Box2, hide_secrets: bool) -> Result<RgbaImage, String> {

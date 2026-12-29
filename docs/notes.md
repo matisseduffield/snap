@@ -3,7 +3,7 @@
 ## Using it
 
 - **Print Screen** starts a shot of an area. **Drag** an area, **click** a window, **Space** for everything, **Tab** to draw first, **Esc** to close.
-- **Shift + Print Screen** records a video and **Ctrl + Shift + Print Screen** a GIF. The same key, the icon or **Stop** on the small bar ends it. It's also on the bar at the top, next to scrolling shots.
+- **Shift + Print Screen** records a video and **Ctrl + Shift + Print Screen** a GIF. The same key, the icon or **Stop** on the small bar ends it. The scissors on its card cut off the start and the end. It's also on the bar at the top, next to scrolling shots.
 - **Click** the icon for the popup: every way to take a shot or record, the last ones, and what happens after a shot. **Right-click** for the menu.
 - After a shot a small card shows it, with drawing, copying, reading its text, pinning it on the screen and opening its folder.
 - While drawing on a shot that was taken, **C** crops it: **drag** the frame, **Enter** to crop, **Esc** to go back. What's cropped off stays there until you're done, so a crop can be made wider again.
@@ -17,6 +17,7 @@
 - `src/app` is what's seen: `cover.rs` (taking a shot and drawing on it, with cropping in `cover/crop.rs`), `film.rs` (while it records or scrolls), `card.rs` (after it), `popup_page.rs`, `window.rs`, `settings.rs`.
 - `marks.rs` holds what's drawn on a shot, `bake.rs` puts it into the picture, `effects.rs` has blur and the like, `crop.rs` the frame of a crop.
 - `reading.rs` cuts a long picture into parts that Windows can read, and `win.rs` has them read.
+- `app/cut.rs` cuts a recording on its card. `cut.rs` keeps the part and shows what's in it, and `win/film/back.rs` takes a video apart. The part is made anew from the first frame on, so nothing of what was cut off is left in the file. The whole one goes to the Recycle Bin once the new file is there, and stays if something else has it open.
 - `film.rs` and `win/film.rs` record, `gif.rs` writes GIFs, `scroll.rs` puts a long page together.
 - Videos are MP4 files, made by Windows' own encoder (Media Foundation). Nothing else is needed or installed.
 - `small` packs a picture for a link with Google's encoder, which needs a C compiler (the one Rust already needs on Windows will do).
@@ -33,7 +34,11 @@ Rust 1.95 or newer: `cargo build --release`. The program is `target\release\snap
 
 `cargo run --example upload_here` is a small place for pictures on your own PC, to try links without sending anything anywhere.
 
-On Windows, `cargo run --example film_check` records without showing anything and says what came of it. With `-- --window` it opens a small window of its own and records that.
+`SNAP_FILM=<video> cargo test read_back_from -- --ignored` reads a video from elsewhere, what it has to be like is said there. That also works under Wine with GStreamer.
+
+Up to 0.5.5 each frame told by itself when Windows was done with it (`MFCreateTrackedSample`). Now and then that ended the whole program while a video was written: 4 of 24 runs of `film_check` on one PC, in Windows' own `mfmp4srcsnk.dll`. Since 0.6.0 the writer is asked how far it is instead (`one_more` in `mp4.rs`).
+
+On Windows, `cargo run --example film_check` records and cuts without showing anything and says what came of it. With `-- --window` it opens a small window of its own and records that. `-- --handles` counts what's left open after each video.
 `cargo run --release --example film_sizes` tells how big videos of made-up frames get and how close they stay to them, for each way to spend the bits.
 
 In the moving picture on the page, the app's own code drew its windows, with made-up content. The desktop, pointer and captions were drawn around them, and some waits are shorter than in real life. It isn't a recording of a screen.

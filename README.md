@@ -6,12 +6,12 @@
 - **Print Screen,** then drag an area or click a window.
 - **Draw on it** first or afterwards: arrows, boxes, text, numbers, blur and more.
 - **You choose what happens next:** copied, saved, both, or it asks.
-- **Record** a video or a GIF of any part of the screen, with sound if you like.
+- **Record** a video or a GIF of any part of the screen, with sound if you like, and cut off what you don't need.
 - **Scrolling shots** turn a long page into one picture, and any shot can be cropped.
 - **Share a link** to a shot, if you like. You choose who keeps it, and it's off until you do.
 - **Read the text** in a picture, or pick a colour off the screen.
 
-<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Snap moving: drag an area, draw on it, or record it"><img src="docs/taking.webp" width="100%" align="top" alt="Take it: Drag, or click a window"><img src="docs/drawing.webp" width="100%" align="top" alt="Draw on it: Arrows, steps, highlights and blur, before it's even saved"><img src="docs/recording.webp" width="100%" align="top" alt="Record it: A video or a GIF of just that part, with sound if you like"><img src="docs/cropping.webp" width="100%" align="top" alt="Crop it: What's cut off stays until you're done"></p>
+<p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Snap moving: drag an area, draw on it, or record it"><img src="docs/taking.webp" width="100%" align="top" alt="Take it: Drag, or click a window"><img src="docs/drawing.webp" width="100%" align="top" alt="Draw on it: Arrows, steps, highlights and blur, before it's even saved"><img src="docs/recording.webp" width="100%" align="top" alt="Record it: A video or a GIF of just that part, with sound if you like"><img src="docs/cutting.webp" width="100%" align="top" alt="Cut it: Drag the ends to what matters. The rest is gone from the file"><img src="docs/cropping.webp" width="100%" align="top" alt="Crop it: What's cut off stays until you're done"></p>
 
 Windows uses Print Screen too. Snap takes it only while it runs, and the keys can be changed in its settings.
 

@@ -254,14 +254,24 @@ impl App {
             Ok(made) => made,
             Err(why) => return self.tell_wrong(why),
         };
-        let app = film.map(|film| film.app).unwrap_or_default();
-        if self.prefs.shutter { self.shutter() } else { self.sound(Sound::Done) }
+        self.keep_film(made, film.map(|film| film.app).unwrap_or_default(), game, None);
+    }
+
+    /// It goes where it was asked to go. `again` is one that was cut, and whether the whole one was on the clipboard.
+    pub(super) fn keep_film(&mut self, made: Made, app: String, game: bool, again: Option<bool>) {
+        if again.is_some() {
+            self.sound(Sound::Done);
+        } else if self.prefs.shutter {
+            self.shutter();
+        } else {
+            self.sound(Sound::Done);
+        }
         let long = (made.long.as_secs_f32().round() as u32).max(1);
         let still = self.keep_still(&made);
         let mut wrong = self.shots.add(Shot { file: made.file.clone(), at: self.now(), wide: made.wide, high: made.high, app: app.clone(), long, still, ..Default::default() }).err();
         let (prefs, file) = (self.prefs.clone(), made.file.clone());
         let mut copied = false;
-        if prefs.does(Task::Copy) {
+        if prefs.does(Task::Copy) || again == Some(true) {
             match self.machine.copy_file(&file, !prefs.to_clips) {
                 Ok(()) => copied = true,
                 Err(why) => wrong = wrong.or(Some(why)),
@@ -271,12 +281,12 @@ impl App {
         {
             wrong = wrong.or(Some(why));
         }
-        if prefs.does(Task::Show) {
+        if prefs.does(Task::Show) && again.is_none() {
             self.machine.show(&file);
         }
         let taken = Taken { picture: Arc::new(made.first), app, saved: Some(file), reel: Some((long, made.bytes)), game, ..Default::default() };
         let sent = (prefs.does(Task::Link) && self.takes(taken.saved.as_deref())).then(|| taken.clone());
-        if (prefs.does(Task::Card) && !game || prefs.asks() || made.but.is_some() || wrong.is_some()) && !self.open {
+        if (again.is_some() || prefs.does(Task::Card) && !game || prefs.asks() || made.but.is_some() || wrong.is_some()) && !self.open {
             self.lay_card(Card::of(&self.ctx, taken, copied, None, false));
         } else if self.open {
             self.say("Saved");

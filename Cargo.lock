@@ -533,6 +533,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "color_quant"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1107,6 +1113,7 @@ version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
 dependencies = [
+ "color_quant",
  "weezl",
 ]
 
@@ -1132,6 +1139,7 @@ dependencies = [
  "hashbrown",
  "log",
  "peniko",
+ "png",
  "skrifa",
  "smallvec",
  "vello_common",
@@ -1301,6 +1309,8 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
+ "color_quant",
+ "gif",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -2151,6 +2161,7 @@ name = "popup"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "epaint",
  "raw-window-handle",
  "renew",
  "windows-sys 0.61.2",
@@ -2564,7 +2575,7 @@ dependencies = [
 
 [[package]]
 name = "snap"
-version = "0.5.4"
+version = "0.6.0"
 dependencies = [
  "eframe",
  "gif",
@@ -2577,7 +2588,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows",
- "windows-core",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -2847,6 +2857,7 @@ dependencies = [
  "guillotiere",
  "log",
  "peniko",
+ "png",
  "smallvec",
  "thiserror 2.0.24",
 ]
@@ -2862,6 +2873,7 @@ dependencies = [
  "fearless_simd_macros",
  "glifo",
  "hashbrown",
+ "png",
  "vello_common",
 ]
 

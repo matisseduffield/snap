@@ -256,3 +256,133 @@ fn a_recording_is_kept_when_something_else_stops_snap() {
     screen.app.take_events();
     assert!(over.try_recv().is_ok() && Shots::load(screen.folder.join("shots.json")).all.len() == 1);
 }
+
+/// A video that's done, with the scissors pressed.
+fn cutting(job: Job, change: impl FnOnce(&mut Prefs)) -> (Screen, Shot) {
+    let mut screen = filming(job, change);
+    screen.app.end_film();
+    until_done(&mut screen);
+    let shot = screen.app.shots.all[0].clone();
+    screen.pc.take();
+    // The first of the four under the picture.
+    let size = screen.size();
+    screen.click(pos2(ROOM + 8.0 + 34.0, size.y - ROOM - 22.0));
+    screen.until(|app| app.card.as_ref().is_some_and(|card| card.cut.as_ref().is_some_and(|cut| cut.part[1] == 7.0)));
+    (screen, shot)
+}
+
+fn part(screen: &Screen) -> Option<[f64; 2]> {
+    screen.app.card.as_ref()?.cut.as_ref().map(|cut| cut.part)
+}
+
+/// Where that second is on the strip.
+fn second(screen: &Screen, at: f64) -> Pos2 {
+    let (left, wide) = (ROOM + 8.0 + 11.0, screen.size().x - 2.0 * (ROOM + 8.0 + 11.0));
+    pos2(left + (at / 7.0) as f32 * wide, screen.size().y - ROOM - 12.0 - 36.0 - 12.0 - 23.5)
+}
+
+#[test]
+fn a_recording_is_cut_and_the_whole_one_goes_to_the_bin() {
+    for job in [Job::Film, Job::Gif] {
+        let (mut screen, shot) = cutting(job, |_| {});
+        assert!(screen.has("Cancel") && screen.has("Keep this part") && screen.has("0:07") && !screen.has("Copied, Saved"), "{:?}", screen.words());
+        // As long as nothing's left out there's nothing to do.
+        screen.press("Keep this part");
+        assert!(screen.app.cutting.is_none() && part(&screen) == Some([0.0, 7.0]));
+        let (from, to) = (second(&screen, 0.0) - vec2(5.0, 0.0), second(&screen, 7.0) + vec2(5.0, 0.0));
+        screen.drag(from, second(&screen, 2.0) - vec2(5.0, 0.0));
+        screen.drag(to, second(&screen, 5.0) + vec2(5.0, 0.0));
+        let now = part(&screen).unwrap();
+        assert!((now[0] - 2.0).abs() < 0.02 && (now[1] - 5.0).abs() < 0.02, "{now:?}");
+        assert!(screen.has("0:03"));
+        screen.press("Keep this part");
+        screen.until(|app| app.cutting.is_none() && app.shots.all.len() == 1);
+        let new = screen.app.shots.all[0].clone();
+        assert!(!shot.file.exists() && new.file.exists() && new.long == 3 && new.app == shot.app && new.still.as_ref().unwrap().exists());
+        assert_eq!(new.file.file_stem().unwrap().to_string_lossy(), format!("{} cut", shot.file.file_stem().unwrap().to_string_lossy()));
+        assert_eq!(new.file.extension(), shot.file.extension());
+        let kept: u64 = std::fs::read_to_string(&new.file).unwrap()[4..].parse().unwrap();
+        assert!(kept.abs_diff(3000) < 30, "{kept}");
+        // It takes the place of the whole one on the clipboard as well, and the card is an ordinary one again.
+        let did = screen.pc.take();
+        assert!(did.contains(&Did::CopiedFile(new.file.clone())) && did.contains(&Did::Binned(shot.file.clone())));
+        assert!(screen.has("Copied, Saved") && part(&screen).is_none() && screen.app.card.as_ref().unwrap().taken.saved == Some(new.file));
+        assert_eq!(std::fs::read_dir(shot.file.parent().unwrap()).unwrap().count(), 1, "nothing else is left lying about");
+    }
+}
+
+#[test]
+fn the_ends_never_pass_each_other_and_cancel_leaves_everything_as_it_was() {
+    let (mut screen, shot) = cutting(Job::Film, |_| {});
+    let grip = |screen: &Screen, end: usize| { let at = part(screen).unwrap()[end]; second(screen, at) + vec2(if end == 0 { -5.0 } else { 5.0 }, 0.0) };
+    let (from, far) = (grip(&screen, 0), second(&screen, 9.0));
+    screen.drag(from, far);
+    assert_eq!(part(&screen), Some([6.5, 7.0]));
+    let (from, far) = (grip(&screen, 1), second(&screen, -3.0));
+    screen.drag(from, far);
+    assert_eq!(part(&screen), Some([6.5, 7.0]));
+    let (from, far) = (grip(&screen, 0), second(&screen, -3.0));
+    screen.drag(from, far);
+    let (from, far) = (grip(&screen, 1), second(&screen, -3.0));
+    screen.drag(from, far);
+    assert_eq!(part(&screen), Some([0.0, 0.5]));
+    // It waits for as long as it takes.
+    screen.point(pos2(2.0, 2.0));
+    screen.wait(30.0);
+    assert!(part(&screen).is_some());
+    screen.press("Cancel");
+    assert!(part(&screen).is_none() && screen.has("Copied, Saved") && screen.app.shots.all == [shot.clone()] && shot.file.exists());
+    // Escape goes back one step at a time.
+    let size = screen.size();
+    screen.click(pos2(ROOM + 42.0, size.y - ROOM - 22.0));
+    assert!(part(&screen).is_some());
+    screen.key(Key::Escape);
+    assert!(part(&screen).is_none() && screen.app.card.is_some());
+    screen.key(Key::Escape);
+    assert!(screen.app.card.is_none());
+}
+
+#[test]
+fn the_part_is_played_and_stops_by_itself() {
+    let (mut screen, _) = cutting(Job::Film, |_| {});
+    let from = second(&screen, 7.0) + vec2(5.0, 0.0);
+    let to = second(&screen, 0.6);
+    screen.drag(from, to);
+    let middle = pos2(screen.size().x / 2.0, ROOM + 60.0);
+    screen.click(middle);
+    screen.until(|app| app.card.as_ref().unwrap().cut.as_ref().unwrap().is_playing_for_tests().is_some_and(|at| at > 0.1));
+    screen.until(|app| app.card.as_ref().unwrap().cut.as_ref().unwrap().is_playing_for_tests().is_none());
+    // Nothing moves any more, so nothing is drawn any more either.
+    screen.point(pos2(2.0, 2.0));
+    screen.wait(1.0);
+    assert!(screen.delay > Duration::from_secs(1), "{:?}", screen.delay);
+}
+
+#[test]
+fn when_the_app_stops_halfway_the_whole_one_is_still_there() {
+    let (mut screen, shot) = cutting(Job::Film, |_| {});
+    let from = second(&screen, 0.0) - vec2(5.0, 0.0);
+    let to = second(&screen, 3.0);
+    screen.drag(from, to);
+    let at = screen.place("Keep this part");
+    screen.point(at);
+    screen.button(PointerButton::Primary, true);
+    screen.button(PointerButton::Primary, false);
+    screen.app.finish();
+    // It was either done by then, or nothing of it is left.
+    let files: Vec<_> = std::fs::read_dir(shot.file.parent().unwrap()).unwrap().map(|file| file.unwrap().path()).collect();
+    assert!(!files.is_empty() && files.iter().all(|file| file.extension().unwrap() == "mp4"), "{files:?}");
+    assert!(shot.file.exists() || files.iter().any(|file| file.to_string_lossy().contains(" cut")));
+}
+
+#[test]
+fn one_that_cant_be_read_says_so_and_stays() {
+    let mut screen = filming(Job::Film, |_| {});
+    screen.app.end_film();
+    until_done(&mut screen);
+    let file = screen.app.shots.all[0].file.clone();
+    std::fs::remove_file(&file).unwrap();
+    screen.app.begin_cut();
+    screen.until(|app| app.card.as_ref().is_some_and(|card| card.cut.is_none()));
+    assert!(screen.app.card.is_some() && screen.app.toast.is_some());
+}

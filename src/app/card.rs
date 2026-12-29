@@ -11,7 +11,7 @@ const TILES: f32 = 72.0;
 
 /// What's wanted with a shot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Wish { Draw, Copy, Pin, Words, Save, Play, Bin, Link }
+pub enum Wish { Draw, Copy, Pin, Words, Save, Play, Bin, Link, Cut }
 
 impl Wish {
     pub fn look(self) -> (Icon, Color32, &'static str) {
@@ -22,6 +22,7 @@ impl Wish {
             Self::Words => (Icon::Words, ORANGE, "Copy text"),
             Self::Save => (Icon::Save, LEAF, "Save"),
             Self::Play => (Icon::Play, BLUE, "Play"),
+            Self::Cut => (Icon::Scissors, AMBER, "Cut"),
             Self::Bin => (Icon::Trash, RED, "To the Recycle Bin"),
             Self::Link => (Icon::Link, TEAL, "Copy a link"),
         }
@@ -44,6 +45,8 @@ pub struct Card {
     pub(super) linking: bool,
     /// How much of it has been sent, in percent.
     pub(super) sent: Arc<AtomicU32>,
+    /// It's a recording that's being cut.
+    pub(super) cut: Option<cut::Cut>,
     /// Nothing was done by itself, so it waits for an answer.
     asks: bool,
     /// When it goes, in the time of its frames.
@@ -67,11 +70,11 @@ impl Card {
         if taken.saved.is_some() {
             done.push("Saved");
         }
-        Self { what: What::Shot(bake::texture(ctx, "card", &small)), taken, done, linking: false, sent: Arc::default(), asks, until: None, frames: 0 }
+        Self { what: What::Shot(bake::texture(ctx, "card", &small)), taken, done, linking: false, sent: Arc::default(), cut: None, asks, until: None, frames: 0 }
     }
 
     fn plain(what: What) -> Self {
-        Self { taken: Taken::default(), what, done: Vec::new(), linking: false, sent: Arc::default(), asks: false, until: None, frames: 0 }
+        Self { taken: Taken::default(), what, done: Vec::new(), linking: false, sent: Arc::default(), cut: None, asks: false, until: None, frames: 0 }
     }
 
     pub fn words(words: String) -> Self {
@@ -98,7 +101,7 @@ impl Card {
             What::Shot(_) => {
                 let shape = self.taken.picture.height() as f32 / self.taken.picture.width().max(1) as f32;
                 let inner = wide - 2.0 * EDGE;
-                vec2(wide, (inner * shape).clamp(inner * 0.3, inner * 0.72).round() + EDGE + if self.asks { TILES + 2.0 * EDGE } else { FOOT })
+                vec2(wide, (inner * shape).clamp(inner * 0.3, inner * 0.72).round() + EDGE + if self.cut.is_some() { cut::FOOT } else if self.asks { TILES + 2.0 * EDGE } else { FOOT })
             }
             What::Words(_) => vec2(288.0, 100.0),
             _ => vec2(288.0, 64.0),
@@ -134,7 +137,7 @@ impl App {
         if over || card.linking || self.toast.is_some() || card.until.is_none() {
             card.until = Some(time + if over { stays.min(1.5) } else { stays });
         }
-        let left = if card.asks || stays == 0.0 { f64::INFINITY } else { card.until.unwrap_or(time) - time };
+        let left = if card.asks || card.cut.is_some() || stays == 0.0 { f64::INFINITY } else { card.until.unwrap_or(time) - time };
         if left <= 0.0 {
             return self.put_card_away();
         }
@@ -146,6 +149,12 @@ impl App {
         let there = if motion::calm() { 1.0 } else { open.min(motion::ease((left / long).min(1.0) as f32)) };
         let mut wish = None;
         let mut click = None;
+        let mut way = None;
+        if let Some(why) = card.cut.as_mut().and_then(|cut| cut.look(&ctx)) {
+            card.cut = None;
+            self.card = Some(card);
+            return self.say_bad(why);
+        }
         let mut close = false;
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             let by = motion::near(ui.ctx(), 10.0 * (1.0 - there)) * if bottom { 1.0 } else { -1.0 };
@@ -153,6 +162,10 @@ impl App {
             ui.multiply_opacity(there);
             look::sheet(ui.painter(), sheet);
             match &card.what {
+                What::Shot(picture) if card.cut.is_some() => {
+                    let frame = Rect::from_min_max(sheet.min + Vec2::splat(EDGE), pos2(sheet.right() - EDGE, sheet.bottom() - cut::FOOT));
+                    way = card.cut.as_mut().and_then(|cut| cut.draw(ui, frame, picture));
+                }
                 What::Shot(picture) => (wish, click) = self.shot_card(ui, sheet, &card, picture),
                 What::Words(words) => {
                     badge(ui.painter(), sheet.min + vec2(29.0, 29.0), Icon::Words, ORANGE, 30.0);
@@ -175,7 +188,7 @@ impl App {
                 }
             }
             let shot = matches!(card.what, What::Shot(_));
-            let seen = motion::turn(ui.ctx(), Id::unique("card pointed at"), over || !shot, motion::QUICK);
+            let seen = motion::turn(ui.ctx(), Id::unique("card pointed at"), (over || !shot) && card.cut.is_none(), motion::QUICK);
             if seen > 0.0 {
                 let mut ui = part(ui, sheet);
                 ui.multiply_opacity(seen);
@@ -188,7 +201,12 @@ impl App {
             self.draw_toast(ui, sheet);
         });
         // As on ShareX's: the other button puts it away.
-        close |= over && ctx.input(|i| i.pointer.secondary_clicked() || i.key_pressed(Key::Escape));
+        let back = over && ctx.input(|i| i.pointer.secondary_clicked() || i.key_pressed(Key::Escape));
+        if card.cut.is_some() {
+            // One thing at a time: first it's a card again.
+            (close, way) = (false, if back { Some(cut::Way::Back) } else { way });
+        }
+        close |= back && card.cut.is_none();
         if close {
             return self.put_card_away();
         }
@@ -198,8 +216,13 @@ impl App {
             card.until = None;
         }
         self.card = Some(card);
+        if let Some(way) = way {
+            return self.cut_way(way);
+        }
         match click {
-            Some(CardClick::Draw) => wish = Some(if taken.reel.is_some() { Wish::Play } else { Wish::Draw }),
+            // That's what its sign says.
+            Some(way) if taken.reel.is_some() && way != CardClick::Folder => wish = Some(Wish::Play),
+            Some(CardClick::Draw) => wish = Some(Wish::Draw),
             Some(CardClick::Copy) => wish = Some(Wish::Copy),
             Some(way @ (CardClick::Open | CardClick::Folder)) => match &taken.saved {
                 Some(file) => {
@@ -217,6 +240,9 @@ impl App {
                 return self.put_card_away();
             }
             self.sound(Sound::Tick);
+            if wish == Wish::Cut {
+                return self.begin_cut();
+            }
             self.grant(wish, taken);
             // It's elsewhere now.
             if matches!(wish, Wish::Play | Wish::Bin) {
@@ -244,7 +270,7 @@ impl App {
         }
         painter.rect_stroke(frame, round(9.0), Stroke::new(1.0, white(26)), StrokeKind::Inside);
         glow(painter, frame, 9.0, 20, near(ctx, &answer));
-        if answer.hovered() && self.prefs.card_click != CardClick::Nothing {
+        if answer.hovered() && (card.taken.reel.is_some() || self.prefs.card_click != CardClick::Nothing) {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
         if let Some((long, bytes)) = card.taken.reel {
@@ -276,7 +302,7 @@ impl App {
                 }
             }
         } else {
-            let mut all = if card.taken.reel.is_some() { vec![Wish::Play, Wish::Copy, Wish::Save, Wish::Bin] } else { vec![Wish::Draw, Wish::Copy, Wish::Words, Wish::Pin, Wish::Save] };
+            let mut all = if card.taken.reel.is_some() { vec![Wish::Cut, Wish::Copy, Wish::Save, Wish::Bin] } else { vec![Wish::Draw, Wish::Copy, Wish::Words, Wish::Pin, Wish::Save] };
             if self.linked() {
                 all.insert(2, Wish::Link);
             }

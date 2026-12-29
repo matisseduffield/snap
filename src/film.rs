@@ -78,6 +78,10 @@ pub trait Sink: Send {
     /// The dots, blue first, row by row from the top, always as many as it was made for.
     /// The fourth byte of each means nothing. `at` only ever grows.
     fn frame(&mut self, dots: &[u8], at: Duration) -> Result<(), String>;
+    /// The same for a frame that already is the way a video keeps it, see `dots::nv12`. False if it can't take one like that.
+    fn ready(&mut self, _dots: &[u8], _at: Duration) -> Result<bool, String> {
+        Ok(false)
+    }
     /// The last frame once more. False if it would rather be given the dots again.
     fn again(&mut self, _at: Duration) -> Result<bool, String> {
         Ok(false)

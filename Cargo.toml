@@ -3,7 +3,7 @@ members = [".", "popup", "renew"]
 
 [package]
 name = "snap"
-version = "0.5.4"
+version = "0.6.0"
 edition = "2024"
 description = "Takes screenshots, and what happens after"
 license = "MIT"
@@ -13,7 +13,7 @@ repository = "https://github.com/matisseduffield/snap"
 popup = { path = "popup" }
 renew = { path = "renew" }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hmac = "0.13"
@@ -31,8 +31,6 @@ windows = { version = "0.62", features = [
   "Foundation", "Foundation_Collections", "Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common",
   "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common",
 ] }
-# Part of the one above. What's made for Windows to call back needs it by name.
-windows-core = "0.62"
 
 # Only so that the tests can run where there's no Windows.
 [target.'cfg(not(windows))'.dependencies]

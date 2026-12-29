@@ -1,6 +1,7 @@
 //! Tries out recording on a real PC, without showing or keeping anything of it.
 //! Alone it makes videos of made-up frames and a tone, and reads them back. With `--window` it also opens a small window
 //! of its own near the top left of the main screen and records only that, with what the PC plays if there's `--sound`. `--keep` leaves the files in the temporary folder.
+//! With `--handles` it only counts what Windows still holds for the program after each of several videos, with nothing on the screen.
 
 #[cfg(windows)]
 fn main() {
@@ -20,6 +21,7 @@ mod check {
         marks::Box2,
     };
     use std::{
+        collections::BTreeMap,
         path::{Path, PathBuf},
         ptr::{null, null_mut},
         sync::{
@@ -36,9 +38,9 @@ mod check {
         Foundation::*,
         Graphics::Gdi::*,
         System::{
-            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree},
+            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
             LibraryLoader::GetModuleHandleW,
-            Threading::{GetCurrentProcess, GetProcessTimes},
+            Threading::{GetCurrentProcess, GetProcessHandleCount, GetProcessTimes},
         },
         UI::{HiDpi::*, WindowsAndMessaging::*},
     };
@@ -64,8 +66,17 @@ mod check {
         }
         println!("Encoders on the graphics card: {}", cards().unwrap_or_default().join(", "));
         let folder = std::env::temp_dir().join(format!("snap-film-check-{}", std::process::id()));
-        for (wide, high, rate) in [(1280, 720, 30), (642, 362, 60), (322, 242, 25), (2560, 1440, 60)] {
-            if let Err(why) = made_up(&folder, wide, high, rate) {
+        if has("--handles") {
+            for sound in [false, true] {
+                if let Err(why) = handles(&folder, sound) {
+                    say(false, &why);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&folder);
+            return WENT.load(Relaxed);
+        }
+        for (wide, high, rate) in [(1280, 720, 30), (642, 362, 60), (322, 242, 15), (2560, 1440, 60)] {
+            if let Err(why) = made_up(&folder, wide, high, rate).and_then(|()| cut(&folder, wide, rate)) {
                 say(false, &why);
             }
         }
@@ -153,6 +164,115 @@ mod check {
         say((seen.pitch - 440.0).abs() < 5.0, "the tone has its pitch");
         say(near(&seen.first, &EARLY), "the colours of the first frame");
         say(near(&seen.last, &LATE), "the colours of the last frame");
+        Ok(())
+    }
+
+    /// The middle of the one before, as the scissors on the card do it.
+    fn cut(folder: &Path, wide: u32, rate: u32) -> Result<(), String> {
+        println!("The second in the middle of it, cut out:");
+        let (file, part) = (folder.join(format!("{wide}.mp4")), folder.join(format!("{wide} cut.mp4")));
+        let pc = snap::win::Pc::default();
+        let begun = Instant::now();
+        let mut source = pc.look_into(&file)?;
+        let about = source.about();
+        println!("  {about:?}");
+        let sink = pc.sink(&part, Reel::Video, about, 70)?;
+        snap::cut::keep(&mut *source, sink, Duration::from_secs(1), Duration::from_secs(2), &mut |_| true)?;
+        println!("  done in {} ms", begun.elapsed().as_millis());
+        let seen = read(&part).map_err(|e| format!("It couldn't be read back: {e}"))?;
+        seen.tell(&part);
+        say(about.rate == rate && about.sound && seen.wide == wide, "it's like the whole one");
+        say(seen.stamps.len().abs_diff(rate as usize) <= 1, "as many frames as there should be");
+        say((seen.end - 1.0).abs() < 0.05 && (seen.sound - 1.0).abs() < 0.06, "it's one second long, with its sound");
+        say((seen.pitch - 440.0).abs() < 5.0, "the tone has its pitch");
+        say(near(&seen.first, &EARLY) && near(&seen.last, &LATE), "it begins and ends with the right colours");
+        // What the preview on the card shows.
+        let ((order, orders), (tell, shown)) = (mpsc::channel(), mpsc::channel());
+        order.send(snap::cut::Order::Peek(Duration::from_millis(500))).map_err(|e| e.to_string())?;
+        // It goes on until nobody can ask it for anything more.
+        let order = std::cell::RefCell::new(Some(order));
+        let begun = Instant::now();
+        snap::cut::show(&mut *source, snap::cut::Wish { frame: (760, 560), strip: (220, 120), many: 0 }, &orders, &|seen| {
+            if matches!(seen, snap::cut::Seen::Frame(..)) {
+                order.take();
+            }
+            let _ = tell.send(seen);
+        });
+        println!("  one frame shown after {} ms", begun.elapsed().as_millis());
+        let dot = shown.try_iter().find_map(|seen| if let snap::cut::Seen::Frame(picture, _) = seen { Some(picture.get_pixel(picture.width() / 4, picture.height() / 5).0) } else { None });
+        say(dot.is_some_and(|dot| dot.iter().zip(EARLY[0]).all(|(is, was)| is.abs_diff(was) <= 14)), "the preview has its colours");
+        Ok(())
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(process: HANDLE, what: i32, out: *mut std::ffi::c_void, room: u32, used: *mut u32) -> i32;
+        fn NtQueryObject(object: HANDLE, what: i32, out: *mut std::ffi::c_void, room: u32, used: *mut u32) -> i32;
+    }
+
+    /// How many of each kind the program holds: events, threads, files and so on.
+    fn kinds() -> BTreeMap<String, usize> {
+        let mut found = BTreeMap::new();
+        // How many there are, something unused, and then five words for each, its handle first.
+        let mut all = vec![0usize; 1 << 16];
+        if unsafe { NtQueryInformationProcess(GetCurrentProcess(), 51, all.as_mut_ptr().cast(), (all.len() * size_of::<usize>()) as u32, null_mut()) } < 0 {
+            return found;
+        }
+        for at in 0..all[0].min((all.len() - 2) / 5) {
+            // It begins with the name: how long it is in bytes, its room, and where it is.
+            let mut about = [0usize; 128];
+            if unsafe { NtQueryObject(all[2 + at * 5] as HANDLE, 2, about.as_mut_ptr().cast(), size_of_val(&about) as u32, null_mut()) } >= 0 && about[1] != 0 {
+                let name = unsafe { std::slice::from_raw_parts(about[1] as *const u16, (about[0] & 0xFFFF) / 2) };
+                *found.entry(String::from_utf16_lossy(name)).or_insert(0) += 1;
+            }
+        }
+        found
+    }
+
+    /// The first few videos also load what Windows needs for them, so only the later ones count.
+    fn handles(folder: &Path, sound: bool) -> Result<(), String> {
+        let held = || {
+            let mut many = 0;
+            unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut many) };
+            many
+        };
+        std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+        println!("Handles after each video{}:", if sound { ", with sound" } else { "" });
+        let (mut dots, mut after, mut before) = (Vec::new(), Vec::new(), BTreeMap::new());
+        quarters(&mut dots, 1280, 720, EARLY, 0);
+        for at in 0..10 {
+            let folder = folder.to_owned();
+            let given = std::mem::take(&mut dots);
+            // On a thread of its own, as in Snap.
+            let done = std::thread::spawn(move || -> Result<Vec<u8>, String> {
+                unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) };
+                let made = || -> Result<(), String> {
+                    let (mut sink, _) = snap::win::mp4_sink(&folder.join(format!("{at}.mp4.part")), (1280, 720), 30, 70, sound)?;
+                    for frame in 0..15 {
+                        sink.frame(&given, place(frame, 30))?;
+                    }
+                    if sound {
+                        sink.sound(&vec![0; tones::pairs(Duration::from_millis(500)) as usize * 2], Duration::ZERO)?;
+                    }
+                    sink.finish(Duration::from_millis(500))
+                };
+                let went = made();
+                unsafe { CoUninitialize() };
+                went.map(|()| given)
+            });
+            dots = done.join().map_err(|_| "A video broke off")??;
+            std::thread::sleep(Duration::from_millis(300));
+            after.push(held());
+            if at == 4 {
+                before = kinds();
+            }
+        }
+        println!("  {after:?}");
+        let more: Vec<_> = kinds().into_iter().map(|(kind, many)| (many as i64 - before.get(&kind).copied().unwrap_or(0) as i64, kind)).filter(|(more, _)| *more != 0).collect();
+        println!("  More by the last five: {more:?}");
+        // AMD's own encoder keeps three for each video, a watch on the card's settings (seen with driver 32.0.32031.5009).
+        // Nothing Snap can do lets go of them. Windows' own encoder keeps none.
+        say(after[9] <= after[4] + 20, &format!("{:.1} more for each of the last five", (f64::from(after[9]) - f64::from(after[4])) / 5.0));
         Ok(())
     }
 
