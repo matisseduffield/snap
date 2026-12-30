@@ -118,7 +118,7 @@ struct Running {
 }
 
 pub(super) fn start(wanted: Wanted) -> Result<Box<dyn Rolling>, String> {
-    let area = wanted.area;
+    let (area, asked) = (wanted.area, now());
     if area.wide() < 2 || area.high() < 2 {
         return Err("That’s too small to record".into());
     }
@@ -164,6 +164,7 @@ pub(super) fn start(wanted: Wanted) -> Result<Box<dyn Rolling>, String> {
     } else {
         drop(send);
     }
+    std::thread::sleep((asked + wanted.wait).saturating_sub(now()));
     begin(Box::new(move |tell| watch(&common, &about, &tell, &frames, &empty)))?;
     Ok(Box::new(running))
 }

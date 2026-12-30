@@ -17,6 +17,7 @@ fn main() {
         return;
     }
     platform::follow_move();
+    run::share_clipboard();
     let look = egui::ViewportBuilder::default()
         .with_title(NAME)
         .with_app_id(NAME.to_lowercase())

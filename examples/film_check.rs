@@ -513,7 +513,7 @@ mod check {
     }
 
     fn filmed(folder: &Path, window: isize) -> Result<(), String> {
-        let wanted = |name: &str, reel: Reel, scale: u32| Wanted { reel, area: PLACE, rate: 60, scale, quality: 70, pointer: false, clicks: false, sound: reel == Reel::Video && hears(), mic: false, hide_secrets: true, to: folder.join(name) };
+        let wanted = |name: &str, reel: Reel, scale: u32| Wanted { reel, area: PLACE, rate: 60, scale, quality: 70, pointer: false, clicks: false, sound: reel == Reel::Video && hears(), mic: false, hide_secrets: true, wait: Duration::ZERO, to: folder.join(name) };
         for (name, scale) in [("window.mp4", 100), ("smaller.mp4", 50)] {
             println!("The window, at {scale} percent:");
             if !alone(window) {

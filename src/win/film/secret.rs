@@ -37,7 +37,7 @@ fn listed(id: u32) -> Option<String> {
 
 fn is_secret(window: HWND, id: u32) -> bool {
     let name = Some(app(window)).filter(|name| !name.is_empty()).or_else(|| listed(id)).filter(|name| !name.is_empty());
-    name.is_none_or(|name| SECRET.contains(&name.to_lowercase().as_str()))
+    name.is_none_or(|name| crate::machine::is_secret(&name))
 }
 
 unsafe extern "system" fn one(window: HWND, looking: LPARAM) -> i32 {

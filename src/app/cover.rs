@@ -74,6 +74,8 @@ pub struct Cover {
     frame: Option<Frame>,
     past: Vec<Step>,
     future: Vec<Step>,
+    /// A mark is held that hasn't been moved yet, so there's nothing to undo.
+    unmoved: bool,
     drag: Option<Drag>,
     /// Dragged out, and waiting for Enter.
     pending: Option<Cut>,
@@ -107,6 +109,7 @@ impl Cover {
             patches: Vec::new(),
             past: Vec::new(),
             future: Vec::new(),
+            unmoved: false,
             drag: None,
             pending: None,
             chosen: None,
@@ -175,7 +178,7 @@ impl Cover {
     fn remove(&mut self, ctx: &egui::Context, at: usize) {
         self.note();
         self.marks.remove(at);
-        (self.chosen, self.typing) = (None, None);
+        (self.chosen, self.typing, self.drag) = (None, None, None);
         self.patch(ctx);
     }
 
@@ -477,7 +480,7 @@ impl App {
                 self.busy = Some(Instant::now());
                 match taken {
                     None => self.cut_out(job, grab, cut, marks),
-                    Some(taken) => self.aside(move |_| {
+                    Some(taken) => self.aside_with(self.saving.clone(), move |_| {
                         let around = cut.around();
                         News::Drawn(Taken { picture: Arc::new(bake::bake_on(&grab.picture, &cut, &marks, true)), at: (taken.at.0 + around.left, taken.at.1 + around.top), saved: None, ..taken })
                     }),
@@ -934,8 +937,12 @@ impl App {
                 let (which, by) = (*which, at - *last);
                 *last = at;
                 if by != Vec2::ZERO && which < cover.marks.len() {
+                    let side = *side;
+                    if std::mem::take(&mut cover.unmoved) {
+                        cover.note();
+                    }
                     let mark = &mut cover.marks[which];
-                    match side {
+                    match &side {
                         None => mark.moved(by),
                         Some((0, 0)) => mark.from += by,
                         Some((2, 2)) => mark.to += by,
@@ -996,7 +1003,7 @@ impl App {
             && let Some(mark) = cover.marks.get(chosen)
             && let Some(side) = ends(mark, view).into_iter().find(|(end, _)| end.distance(view.place(at)) < 11.0).map(|(_, side)| side)
         {
-            cover.note();
+            cover.unmoved = true;
             let mark = &mut cover.marks[chosen];
             if side != (0, 0) && side != (2, 2) {
                 let rect = mark.rect();
@@ -1007,11 +1014,11 @@ impl App {
         }
         // As in ShareX: what's there already is moved, unless Ctrl is held.
         if !held.ctrl && let Some(under) = self.under(cover, painter) {
-            cover.note();
+            cover.unmoved = true;
             (cover.chosen, cover.drag) = (Some(under), Some(Drag::Move(under, at, None)));
             return;
         }
-        cover.chosen = None;
+        (cover.chosen, cover.unmoved) = (None, false);
         if cover.tool == Tool::Select || !cover.crop.rect().contains(at) {
             return;
         }
@@ -1388,7 +1395,10 @@ impl App {
             }
             Cell::Undo => cover.undo(&ctx, false),
             Cell::Redo => cover.undo(&ctx, true),
-            Cell::Shadow => self.restyle(&ctx, cover, |style| style.shadow = !style.shadow),
+            Cell::Shadow => {
+                let on = !style.shadow;
+                self.restyle(&ctx, cover, |style| style.shadow = on);
+            },
             Cell::Words => {
                 cover.job = if cover.job == Job::Words { Job::Area } else { Job::Words };
                 cover.pick(Tool::Area);

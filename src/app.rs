@@ -400,7 +400,8 @@ impl App {
         self.busy = Some(Instant::now());
         // One that's still fading is on the screen as well.
         let was_there = self.open || std::mem::take(&mut self.leaving) || self.panel.is_some() || self.card.is_some();
-        self.card = None;
+        // One that still asks comes back after this shot.
+        self.held.extend(self.card.take().filter(Card::waits));
         if let Some(panel) = self.panel.take() {
             self.resume = Some(panel);
             self.window.gather();
@@ -448,7 +449,7 @@ impl App {
         let at = (around.left + grab.origin.0, around.top + grab.origin.1);
         let last = around.moved(grab.origin.0, grab.origin.1);
         let scale = self.prefs.scale;
-        self.aside(move |_| {
+        self.aside_with(self.saving.clone(), move |_| {
             let mut picture = bake::bake(&grab.picture, &cut, &marks);
             if scale < 100 && job != Job::Words {
                 let less = |many: u32| (many * scale / 100).max(1);
@@ -561,6 +562,8 @@ impl App {
         let note = taken.note.take();
         if let Some(mut shot) = done.shot.take() {
             let file = shot.file.clone();
+            // It may have been saved over another one.
+            self.thumbs.remove(&file);
             self.take_link(&taken.picture, &mut shot);
             if let Err(why) = self.shots.add(shot) {
                 done.wrong.get_or_insert(why);
@@ -608,6 +611,10 @@ impl App {
 
     /// The window that was open before the shot.
     fn come_back(&mut self) {
+        // Not while the next shot is taken. It comes after that one.
+        if self.busy.is_some() || self.cover.is_some() {
+            return;
+        }
         if let Some(panel) = self.resume.take() {
             self.panel = Some(panel);
             (self.page, self.open) = (Page::Main, true);
@@ -619,10 +626,13 @@ impl App {
 
     /// In the corner. Not while something else is open or another shot is taken: it would be on that one. Then only a card that asks
     /// something still comes later.
-    fn lay_card(&mut self, card: Card) {
+    fn lay_card(&mut self, mut card: Card) {
+        // One that comes back is drawn anew before its window is seen.
+        card.frames = 0;
         if self.open || self.busy.is_some() || self.cover.is_some() {
             return self.held.extend(Some(card).filter(Card::waits));
         }
+        self.held.extend(self.card.take().filter(Card::waits));
         self.card = Some(card);
         motion::settle(self.prefs.still);
         (self.toast, self.open, self.unseen, self.size) = (None, false, false, Vec2::ZERO);
@@ -807,6 +817,10 @@ impl App {
                 News::Said(machine.read(&taken.picture).and_then(|lines| if lines.is_empty() { Err("No text there".into()) } else { machine.copy_words(&lines.join(if prefs.join { " " } else { "\n" }), !prefs.to_clips).map(|()| "Text copied") }))
             }),
             Wish::Save => {
+                if prefs.naming == names::Naming::Number {
+                    self.prefs.number = self.prefs.number.wrapping_add(1).max(1);
+                    self.keep_prefs();
+                }
                 self.aside_with(self.saving.clone(), move |machine| match save(machine, &prefs, &taken, false, at) {
                     Ok(shot) => {
                         let taken = Taken { saved: shot.as_ref().map(|shot| shot.file.clone()), ..taken };
@@ -943,6 +957,13 @@ impl App {
     fn make_room(&mut self) {
         self.window.stay();
         self.resume = None;
+        // The menu was asked for while they were open. The window has made way for it already.
+        if self.panel.take().is_some() {
+            self.fewer_thumbs();
+            if self.asking.take().is_some() {
+                self.hear();
+            }
+        }
         self.held.extend(self.card.take().filter(Card::waits));
         if let Some(cover) = self.cover.take() {
             self.busy = None;
@@ -1231,8 +1252,10 @@ impl App {
         let since = Instant::now();
         // A long recording has more to write down.
         let most = Duration::from_secs(if self.film.is_some() { 60 } else { 10 });
+        // What comes in may have to be saved in its turn.
         while Arc::strong_count(&self.saving) > 1 && since.elapsed() < most {
             std::thread::sleep(Duration::from_millis(5));
+            self.take_news();
         }
         self.take_news();
     }

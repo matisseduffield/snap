@@ -4,15 +4,16 @@
 //! Everything else is eframe's: the app is an `eframe::App` as before. While the window is hidden both `logic` and `ui` run now and then,
 //! and only the drawing is left out: it's in `ui` that apps finish closing, or bring up a window of their own. Minimised, only `logic` runs.
 
-use crate::d3d::{Album, Drawer, SIDE};
+use crate::{clip, d3d::{Album, Drawer, SIDE}};
 use eframe::egui::{self, ViewportBuilder, ViewportCommand, ViewportEvent, ViewportId, ViewportInfo, epaint::textures::TexturesDelta};
 use egui_winit::{
     ActionRequested, State,
     accesskit_winit,
     winit::{
         application::ApplicationHandler,
-        event::{StartCause, WindowEvent},
+        event::{KeyEvent, StartCause, WindowEvent},
         event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+        keyboard::{Key, KeyCode, PhysicalKey},
         raw_window_handle::{HasWindowHandle, RawWindowHandle},
         window::{Window, WindowId},
     },
@@ -25,7 +26,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{Foundation::HWND, Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow}, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
+use windows_sys::Win32::{Foundation::HWND, Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow}, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT}, WindowsAndMessaging::*}};
 
 /// How long the graphics card is kept after the window went away. Whoever comes back within that doesn't wait for it.
 const KEEP: Duration = Duration::from_secs(20);
@@ -60,6 +61,22 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static LOOP: OnceLock<EventLoopProxy<Event>> = OnceLock::new();
 /// The graphics card has been let go.
 static RESTS: AtomicBool = AtomicBool::new(true);
+
+/// Text goes to and from other programs. Otherwise only what was copied in the app itself can be pasted there.
+static SHARES: AtomicBool = AtomicBool::new(false);
+
+/// Lets boxes take what was copied in another program, and hands them what's copied here. Not for an app whose copies are secret: they
+/// have to be marked as such, and cleared again.
+pub fn share_clipboard() {
+    SHARES.store(true, Relaxed);
+}
+
+/// Whether this key may be the one that pastes. What egui makes of it, it finds out itself.
+fn pastes(key: &KeyEvent) -> bool {
+    let held = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
+    let is = matches!(&key.logical_key, Key::Character(letter) if letter.eq_ignore_ascii_case("v")) || matches!(key.physical_key, PhysicalKey::Code(KeyCode::KeyV | KeyCode::Insert | KeyCode::Paste));
+    key.state.is_pressed() && is && (held(VK_CONTROL) || held(VK_SHIFT) || key.physical_key == KeyCode::Paste)
+}
 
 /// The window's handle, or nought while there's none.
 pub(crate) fn window() -> isize {
@@ -258,6 +275,13 @@ impl App {
         all
     }
 
+    /// Takes over what's on Windows' clipboard, just before it's pasted.
+    fn look_what_was_copied(&mut self) {
+        if SHARES.load(Relaxed) {
+            self.input.set_clipboard_text(clip::read().unwrap_or_default());
+        }
+    }
+
     /// `closing` is whether the window was asked to close, which the app may call off.
     fn obey(&mut self, commands: Vec<ViewportCommand>, closing: bool) {
         self.over |= closing && !commands.contains(&ViewportCommand::CancelClose);
@@ -266,10 +290,13 @@ impl App {
             let event = match asked {
                 ActionRequested::Cut => egui::Event::Cut,
                 ActionRequested::Copy => egui::Event::Copy,
-                ActionRequested::Paste => match self.input.clipboard_text().map(|text| text.replace("\r\n", "\n")).filter(|text| !text.is_empty()) {
-                    Some(text) => egui::Event::Paste(text),
-                    None => continue,
-                },
+                ActionRequested::Paste => {
+                    self.look_what_was_copied();
+                    match self.input.clipboard_text().map(|text| text.replace("\r\n", "\n")).filter(|text| !text.is_empty()) {
+                        Some(text) => egui::Event::Paste(text),
+                        None => continue,
+                    }
+                }
                 // No app here asks for these.
                 ActionRequested::Screenshot(_) | ActionRequested::PaintWhileHidden => continue,
             };
@@ -321,6 +348,13 @@ impl App {
         self.app.output_hook(&self.ctx, &mut out);
         self.delta.append(out.textures_delta);
         self.info.events.clear();
+        for command in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command
+                && SHARES.load(Relaxed)
+            {
+                clip::write(text);
+            }
+        }
         self.input.handle_platform_output_with_event_loop(&self.window, it, out.platform_output);
         if !drawn {
             self.ran_unseen();
@@ -538,6 +572,9 @@ impl Runner {
             }
             _ => {}
         }
+        if matches!(&event, WindowEvent::KeyboardInput { event, .. } if pastes(event)) {
+            app.look_what_was_copied();
+        }
         let answer = app.input.on_window_event(&app.window, &event);
         if !answer.repaint {
             return;
@@ -609,6 +646,7 @@ mod tests {
 
     #[test]
     fn a_hidden_app_brings_up_its_own_window_and_goes_on_while_its_dragged() {
+        let _alone = crate::taskbar::SHOWING.lock();
         let until = |what: &dyn Fn() -> bool| (0..300).any(|_| what() || { sleep(Duration::from_millis(10)); false });
         let look = ViewportBuilder::default().with_active(false).with_decorations(false).with_taskbar(false).with_position([-10_000.0, -10_000.0]).with_inner_size([120.0, 80.0]);
         let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -650,6 +688,8 @@ mod tests {
             });
             Box::new(Hidden)
         });
+        // Winit leaves it to the end of the program, and another test looks for windows.
+        unsafe { ShowWindow(window() as HWND, SW_HIDE) };
         assert_eq!(over, Ok(()));
         let went = said.lock().unwrap();
         assert!(went.len() == 9 && went.iter().all(|(_, well)| *well), "{went:?}");

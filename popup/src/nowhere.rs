@@ -5,3 +5,5 @@ pub fn window_of(_: eframe::egui::ViewportBuilder, _: impl FnOnce(&eframe::Creat
 }
 
 pub fn soon() {}
+
+pub fn share_clipboard() {}

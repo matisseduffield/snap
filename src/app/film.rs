@@ -153,17 +153,14 @@ impl App {
             sound: film.ears[0],
             mic: film.ears[1],
             hide_secrets: prefs.hide_secrets,
+            wait: Duration::from_millis(GONE),
             to: self.film_file(film.job, &film.app),
         };
         if prefs.naming == names::Naming::Number {
             self.prefs.number = self.prefs.number.wrapping_add(1).max(1);
             self.keep_prefs();
         }
-        self.aside(move |machine| {
-            // The capture screen may still be fading.
-            std::thread::sleep(if machine.pretends() { Duration::ZERO } else { Duration::from_millis(GONE) });
-            News::Rolls(which, machine.film(wanted))
-        });
+        self.aside(move |machine| News::Rolls(which, machine.film(wanted)));
     }
 
     pub(super) fn rolls(&mut self, which: u32, began: Result<Box<dyn Rolling>, String>) {
@@ -188,7 +185,7 @@ impl App {
     fn scroll(&self, area: Box2, stop: Arc<AtomicBool>) {
         let how = How { to_top: self.prefs.scroll_top, most: self.prefs.scroll_most, hide_secrets: self.prefs.hide_secrets, ..Default::default() };
         let (tell, ctx) = (self.tell.clone(), self.ctx.clone());
-        self.aside(move |machine| {
+        self.aside_with(self.saving.clone(), move |machine| {
             std::thread::sleep(if machine.pretends() { Duration::ZERO } else { Duration::from_millis(GONE) });
             let mut go_on = |step: Step| {
                 let _ = tell.send(News::Scrolled(step.high));
@@ -314,7 +311,7 @@ impl App {
 
     /// Before the app stops: what's running is kept.
     pub(super) fn finish_film(&mut self) {
-        if let Some(Film { stage: Stage::Rolls(_), .. }) = &self.film {
+        if let Some(Film { stage: Stage::Rolls(_) | Stage::Scrolls(..), .. }) = &self.film {
             self.end_film();
         }
     }

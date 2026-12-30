@@ -467,6 +467,12 @@ impl Window {
         // They may have been open for long, and what was in front before them is no longer what was used last.
         BEFORE.store(0, Relaxed);
         self.give_back();
+        self.fold();
+    }
+
+    /// The same, but the focus stays for what comes next.
+    fn fold(self) {
+        BEFORE.store(0, Relaxed);
         unsafe { ShowWindow(self.hwnd(), SW_HIDE) };
         SPREAD.store(false, Relaxed);
         self.round(false);
@@ -631,8 +637,10 @@ impl Window {
         // Before it's shown: the app's thread may draw right away, and if that was all there was to draw, it says the size only once.
         *COMING.lock().unwrap() = Some(Coming { asked: unsafe { GetTickCount64() }, sized: None });
         unsafe { ShowWindow(self.hwnd(), SW_SHOW) };
-        self.place(None);
+        // Before anything that waits for the app's thread: that may be busy with its first picture after a rest, and what's typed
+        // meanwhile would go to the window that was in front.
         self.front();
+        self.place(None);
         if !later(UNCLOAK, 90) {
             self.cloak(false);
         }
@@ -751,8 +759,14 @@ pub fn left_menu() {
 fn clicked(shell: &Shell, menu: bool) {
     let window = shell.window;
     if SPREAD.load(Relaxed) {
-        window.show();
-        return;
+        if !menu {
+            window.show();
+            return;
+        }
+        // The menu comes from the same window, so the settings make way for it. Minimised, they'd take it along.
+        window.cloak(true);
+        window.unminimise();
+        window.fold();
     }
     unsafe {
         let (popup, there) = (POPUP.load(Relaxed), window.visible());

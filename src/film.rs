@@ -42,6 +42,8 @@ pub struct Wanted {
     pub sound: bool,
     pub mic: bool,
     pub hide_secrets: bool,
+    /// Nothing is looked at sooner than this after it was asked for, as the capture screen may still be fading. The file is made ready meanwhile.
+    pub wait: Duration,
     /// The finished file. While it's being made it has `.part` behind its name.
     pub to: PathBuf,
 }

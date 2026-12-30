@@ -663,7 +663,11 @@ impl Scroll<'_> {
             if !sure && notches > 1 {
                 // Back, and then less at once.
                 self.turn(-notches);
-                let mut back = self.settle(Some(&next))?.0;
+                let mut back = match self.settle(Some(&next)) {
+                    Ok((back, _)) => back,
+                    Err(wrong) if self.steps > 0 => return Ok(Some(wrong)),
+                    Err(wrong) => return Err(wrong),
+                };
                 let covered = self.covered();
                 match (went(&last, &back, &covered, None), went(&back, &last, &covered, None)) {
                     (Went::Nowhere, _) => {}

@@ -51,7 +51,8 @@ pub struct Card {
     asks: bool,
     /// When it goes, in the time of its frames.
     pub(super) until: Option<f64>,
-    frames: u32,
+    /// How many it has drawn since it was laid down.
+    pub(super) frames: u32,
 }
 
 impl Card {

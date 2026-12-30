@@ -10,6 +10,7 @@ use window::Section;
 
 mod faults;
 mod films;
+mod hunt;
 mod links;
 
 pub struct Screen {
@@ -67,7 +68,9 @@ impl Screen {
     }
 
     pub fn until(&mut self, done: impl Fn(&App) -> bool) {
-        for _ in 0..1000 {
+        // By the clock: what's done on the side can take long on a slow PC.
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(60) {
             self.frame(Vec::new());
             if done(&self.app) {
                 return self.settle();
