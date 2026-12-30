@@ -335,6 +335,24 @@ fn a_list_that_cannot_be_written_is_told_on_the_card() {
 }
 
 #[test]
+fn the_popup_does_not_wait_for_a_save() {
+    let mut screen = screen(|_| {});
+    let file = screen.folder.join("settings.json");
+    // Under Wine and in tests there's no icon, so any other place will do.
+    screen.app.prefs.anchor = Some((7, 9));
+    screen.app.keep_prefs();
+    let before = std::fs::read(&file).unwrap();
+    screen.open(false);
+    assert!(screen.app.elsewhere);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    screen.app.close();
+    screen.settle();
+    assert!(!screen.app.elsewhere);
+    assert_eq!(Prefs::load(&file).unwrap().anchor, screen.app.prefs.anchor);
+    assert_ne!(screen.app.prefs.anchor, Some((7, 9)));
+}
+
+#[test]
 fn small_pictures_do_not_pile_up() {
     let mut screen = screen(|_| {});
     for at in 0..300 {
@@ -344,6 +362,23 @@ fn small_pictures_do_not_pile_up() {
     screen.settle();
     assert!(screen.app.thumbs.len() <= 60);
     assert!(screen.app.thumbs.contains_key(Path::new("299.png")));
+}
+
+#[test]
+fn only_the_popups_own_small_pictures_outlast_the_window() {
+    let mut screen = screen(|_| {});
+    let file = |at: u32| PathBuf::from(format!("{at}.png"));
+    screen.app.shots.all = (0..20).map(|at| Shot { file: file(at), gone: at == 1, ..Default::default() }).collect();
+    screen.app.open_window(Section::Shots);
+    for at in 0..20 {
+        screen.app.tell.send(News::Thumb(file(at), Some(RgbaImage::new(4, 4)))).unwrap();
+    }
+    screen.app.take_news();
+    assert!(screen.app.thumbs.len() >= 20);
+    screen.app.close();
+    let mut left: Vec<_> = screen.app.thumbs.keys().cloned().collect();
+    left.sort();
+    assert_eq!(left, [file(0), file(2), file(3)]);
 }
 
 #[test]
@@ -595,8 +630,10 @@ fn on_a_low_screen_all_of_the_settings_can_be_reached() {
         for section in [Section::Shots, Section::Capture, Section::Record, Section::After, Section::Link, Section::Files, Section::Keys, Section::General, Section::About] {
             screen.window(section);
             assert_eq!(screen.size(), vec2(WINDOW.x, low));
-            let side: Vec<Rect> = ["Shots", "Taking a shot", "Recording", "After a shot", "Link to share", "Files", "Keys", "General", "About", "Quit"].iter().map(|words| screen.texts.iter().find(|(text, rect)| text == words && rect.left() < 192.0).unwrap_or_else(|| panic!("{words}")).1).collect();
-            assert!(side.windows(2).all(|two| two[0].bottom() < two[1].top()) && side[9].bottom() < low - 10.0, "{side:?}");
+            let side: Vec<Rect> = ["Shots", "Taking a shot", "Recording", "After a shot", "Link to share", "Files", "Keys", "General", "About"].iter().map(|words| screen.texts.iter().find(|(text, rect)| text == words && rect.left() < 192.0).unwrap_or_else(|| panic!("{words}")).1).collect();
+            assert!(side.windows(2).all(|two| two[0].bottom() < two[1].top()) && side[8].bottom() < low - 10.0, "{side:?}");
+            // That's in the icon's menu, so that nobody presses it by accident.
+            assert!(!screen.texts.iter().any(|(text, _)| text == "Quit"));
             // The last thing on the page is all there once it's scrolled down.
             screen.frame(vec![E::PointerMoved(pos2(500.0, 200.0))]);
             for _ in 0..40 {

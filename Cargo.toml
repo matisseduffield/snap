@@ -3,7 +3,7 @@ members = [".", "popup", "renew"]
 
 [package]
 name = "snap"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 description = "Takes screenshots, and what happens after"
 license = "MIT"
@@ -12,7 +12,7 @@ repository = "https://github.com/matisseduffield/snap"
 [dependencies]
 popup = { path = "popup" }
 renew = { path = "renew" }
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "glow"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit"] }
 image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -53,6 +53,50 @@ debug = 0
 opt-level = 2
 
 [profile.release.package."*"]
+opt-level = "s"
+[profile.release.package.popup]
+opt-level = 3
+[profile.release.package.libwebp-sys]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.miniz_oxide]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+[profile.release.package.gif]
+opt-level = 3
+[profile.release.package.color_quant]
+opt-level = 3
+[profile.release.package.weezl]
+opt-level = 3
+[profile.release.package.egui]
+opt-level = 3
+[profile.release.package.epaint]
+opt-level = 3
+[profile.release.package.emath]
+opt-level = 3
+[profile.release.package.ecolor]
+opt-level = 3
+[profile.release.package.vello_cpu]
+opt-level = 3
+[profile.release.package.vello_common]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
+[profile.release.package.simd-adler32]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.hmac]
 opt-level = 3
 
 [profile.release]

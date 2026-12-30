@@ -133,6 +133,26 @@ enum News {
     Broke,
 }
 
+/// One of four that may open a whole shot at the same time. They're large until they're made small, and a list has many.
+struct Turn;
+
+static TURNS: (Mutex<u32>, std::sync::Condvar) = (Mutex::new(4), std::sync::Condvar::new());
+
+impl Turn {
+    fn take() -> Self {
+        let left = TURNS.0.lock().unwrap_or_else(|broken| broken.into_inner());
+        *TURNS.1.wait_while(left, |left| *left == 0).unwrap_or_else(|broken| broken.into_inner()) -= 1;
+        Self
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *TURNS.0.lock().unwrap_or_else(|broken| broken.into_inner()) += 1;
+        TURNS.1.notify_one();
+    }
+}
+
 struct Toast { words: String, bad: bool, since: Instant }
 
 pub struct App {
@@ -150,6 +170,8 @@ pub struct App {
     prefs: Prefs,
     /// There are settings, but they couldn't be read yet.
     unread: bool,
+    /// Whether the icon was pressed somewhere else than what's written down.
+    elsewhere: bool,
     shots: Shots,
     /// Each with when it was last wanted, counted by `wanted`.
     thumbs: HashMap<PathBuf, (Option<TextureHandle>, u64)>,
@@ -278,6 +300,7 @@ impl App {
         let prefs = Prefs::load(&folder.join("settings.json"));
         Self {
             unread: prefs.is_err(),
+            elsewhere: false,
             updates: notice::asleep(NAME, VERSION, &folder),
             without_keys: false,
             ctx,
@@ -390,6 +413,8 @@ impl App {
             std::thread::sleep(if machine.pretends() { Duration::ZERO } else { wait });
             News::Grabbed(job, machine.grab(pointer, hide))
         });
+        // What comes next is on the screen soon, so the graphics card gets ready meanwhile.
+        popup::run::soon();
         self.picking = pick;
     }
 
@@ -421,10 +446,7 @@ impl App {
     fn cut_out(&mut self, job: Job, grab: Arc<Grab>, cut: Cut, marks: Vec<Mark>) {
         let around = cut.around();
         let at = (around.left + grab.origin.0, around.top + grab.origin.1);
-        if matches!(job, Job::Area | Job::Window | Job::Again) {
-            self.prefs.last = Some(around.moved(grab.origin.0, grab.origin.1));
-            self.keep_prefs();
-        }
+        let last = around.moved(grab.origin.0, grab.origin.1);
         let scale = self.prefs.scale;
         self.aside(move |_| {
             let mut picture = bake::bake(&grab.picture, &cut, &marks);
@@ -434,6 +456,11 @@ impl App {
             }
             News::Cut(job, Taken { picture: Arc::new(picture), at, app: grab.app_at(around), game: grab.game, ..Default::default() })
         });
+        // The shot doesn't wait for that.
+        if matches!(job, Job::Area | Job::Window | Job::Again) {
+            self.prefs.last = Some(last);
+            self.keep_prefs();
+        }
     }
 
     fn was_cut(&mut self, job: Job, taken: Taken) {
@@ -605,6 +632,9 @@ impl App {
 
     /// Nothing's open any more, so a card that had to wait comes now.
     fn next_card(&mut self) {
+        if self.elsewhere && !self.unread {
+            self.keep_prefs();
+        }
         if let Some(card) = self.held.pop() {
             self.lay_card(card);
         } else {
@@ -815,15 +845,21 @@ impl App {
         self.thumbs.insert(file.to_owned(), (None, self.wanted));
         let file = file.to_owned();
         self.aside(move |_| {
+            let _turn = Turn::take();
             let small = image::open(&file).ok().map(|picture| {
-                let picture = picture.to_rgba8();
                 let part = (440.0 / picture.width() as f32).max(280.0 / picture.height() as f32).min(1.0);
                 let less = |many: u32| ((many as f32 * part) as u32).clamp(1, 2048);
-                image::imageops::thumbnail(&picture, less(picture.width()), less(picture.height()))
+                picture.thumbnail_exact(less(picture.width()), less(picture.height())).into_rgba8()
             });
             News::Thumb(file, small)
         });
         None
+    }
+
+    /// The window has closed. Only the ones the popup shows stay, as it opens in a moment and the window rarely does.
+    fn fewer_thumbs(&mut self) {
+        let near: Vec<&Path> = self.shots.all.iter().filter(|shot| !shot.gone).take(popup_page::LAST).map(|shot| shot.still.as_deref().unwrap_or(&shot.file)).collect();
+        self.thumbs.retain(|file, _| near.contains(&file.as_path()));
     }
 
     /// What may have changed while nothing was open. The files on the side, as a drive that's asleep or far away takes its time to answer.
@@ -864,11 +900,10 @@ impl App {
                     (self.opened, self.had_focus, self.size) = (Instant::now(), false, Vec2::ZERO);
                     self.leaving = false;
                     self.look_outside();
+                    // Written down once it has closed: saving takes a moment, and the popup would come that much later.
                     let here = platform::anchor();
-                    if self.prefs.anchor != here {
-                        self.prefs.anchor = here;
-                        self.keep_prefs();
-                    }
+                    self.elsewhere |= self.prefs.anchor != here;
+                    self.prefs.anchor = here;
                     if !menu {
                         match self.prefs.icon_click {
                             snap::prefs::IconClick::Popup => {}
@@ -951,6 +986,7 @@ impl App {
         if self.unread {
             return self.say_bad("Not saved. Your settings can’t be opened right now");
         }
+        self.elsewhere = false;
         if let Err(why) = self.prefs.save(&self.folder.join("settings.json")) {
             self.say_bad(format!("Not saved. {why}"));
         }
@@ -1129,6 +1165,7 @@ impl App {
         if self.panel.take().is_some() {
             self.window.gather();
             self.page = Page::Main;
+            self.fewer_thumbs();
             if self.asking.take().is_some() {
                 self.hear();
             }
@@ -1208,6 +1245,9 @@ impl App {
     /// Everything that would be lost if it stopped right now gets to the disk.
     fn wind_up(&mut self) {
         self.window.hide();
+        if self.elsewhere && !self.unread {
+            self.keep_prefs();
+        }
         self.finish_film();
         self.finish();
     }

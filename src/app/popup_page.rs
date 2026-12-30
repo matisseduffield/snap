@@ -12,6 +12,8 @@ const FOOT: f32 = 38.0;
 const GAP: f32 = 8.0;
 const OPTION: f32 = 40.0;
 const BREAK: f32 = 13.0;
+/// How many of the last shots it shows.
+pub(super) const LAST: usize = 3;
 
 #[derive(Clone, Copy)]
 enum Choice { Update, Everything, Again, Colour, Window, Folder, Settings, Along, Quit }
@@ -81,9 +83,9 @@ impl App {
             }
         }
         let row = Rect::from_min_size(area.min + vec2(0.0, 2.0 * (TILE + GAP)), vec2(area.width(), SHOTS));
-        let last: Vec<Shot> = self.shots.all.iter().filter(|shot| !shot.gone).take(3).cloned().collect();
-        let wide = (row.width() - 2.0 * GAP) / 3.0;
-        for at in 0..3 {
+        let last: Vec<Shot> = self.shots.all.iter().filter(|shot| !shot.gone).take(LAST).cloned().collect();
+        let wide = (row.width() - (LAST - 1) as f32 * GAP) / LAST as f32;
+        for at in 0..LAST {
             let rect = Rect::from_min_size(row.min + vec2(at as f32 * (wide + GAP), 0.0), vec2(wide, SHOTS));
             let Some(shot) = last.get(at) else {
                 // Room for what's still to come.

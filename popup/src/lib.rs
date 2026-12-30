@@ -14,6 +14,13 @@ mod taskbar;
 mod watch;
 #[cfg(windows)]
 pub mod platform;
+#[cfg(windows)]
+pub mod d3d;
+#[cfg(windows)]
+pub mod run;
+#[cfg(not(windows))]
+#[path = "nowhere.rs"]
+pub mod run;
 #[cfg(not(windows))]
 #[path = "elsewhere.rs"]
 pub mod platform;

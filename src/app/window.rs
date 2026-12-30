@@ -175,7 +175,7 @@ impl App {
             (Section::Files, 257.0, Icon::Folder, LEAF, "Files", String::new()),
             (Section::Keys, 293.0, Icon::Keys, PINK, "Keys", String::new()),
             (Section::General, 329.0, Icon::Sliders, GREY, "General", String::new()),
-            (Section::About, foot - 80.0, Icon::Info, GREY, "About", String::new()),
+            (Section::About, foot - 44.0, Icon::Info, GREY, "About", String::new()),
         ];
         painter.hline(20.0..=SIDE - 21.0, 104.5 * close, Stroke::new(1.0, white(16)));
         for (section, top, icon, colour, words, end) in rows {
@@ -199,17 +199,6 @@ impl App {
                 motion::begin(&ctx, turned());
                 self.sound(Sound::Page);
             }
-        }
-        let rect = place(foot - 44.0);
-        let answer = press(ui, rect, Id::unique("quit"), "Quit Snap");
-        let lit = near(&ctx, &answer);
-        glow(painter, rect, 9.0, 12, lit);
-        focused(painter, rect, 9.0, &answer);
-        let ink = QUIET.lerp_to_gamma(TEXT, lit);
-        draw(painter, rect.left_center() + vec2(20.0, 0.0), Icon::Power, 15.0, 1.5, ink);
-        write(painter, rect.left_center() + vec2(41.0, 0.0), "Quit", medium(14.0), 90.0, ink);
-        if answer.clicked() {
-            self.quit();
         }
     }
 

@@ -25,6 +25,7 @@
 - The signatures in the tests of `share/storage.rs` were made with Amazon's own botocore, with a made-up key and a fixed time, so they check ours against theirs.
 - `popup` is shared with the other apps: the icon, placing the popup, movement, colours, lines and fonts.
 - Reading text is done by Windows itself, on your PC.
+- The window is drawn with Direct3D 11 (`popup/src/run.rs` and `d3d.rs`), and the graphics card is let go of 20 seconds after it went away. With OpenGL the driver of some cards keeps about 50 MB in every program for good. After a change to `popup/shaders/egui.hlsl`: `cargo run -p popup --example shaders`, on Windows. `cargo run --release -p popup --example steps` says what the window costs, without showing it.
 
 ## Building
 
