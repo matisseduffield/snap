@@ -10,6 +10,7 @@
 - **Scrolling shots** turn a long page into one picture, and any shot can be cropped.
 - **Share a link** to a shot, if you like. You choose who keeps it, and it's off until you do.
 - **Read the text** in a picture, or pick a colour off the screen.
+- **Light.** 6 MB of RAM at rest and one file of 10 MB, written in Rust. ShareX takes 16 MB, and 563 MB on the disk. [How it was measured](https://github.com/matisseduffield/kit/blob/main/docs/notes.md#how-light-they-are)
 
 <p align="center"><img src="docs/moving.webp" width="100%" align="top" alt="Snap moving: drag an area, draw on it, or record it"><img src="docs/taking.webp" width="100%" align="top" alt="Take it: Drag, or click a window"><img src="docs/drawing.webp" width="100%" align="top" alt="Draw on it: Arrows, steps, highlights and blur, before it's even saved"><img src="docs/recording.webp" width="100%" align="top" alt="Record it: A video or a GIF of just that part, with sound if you like"><img src="docs/cutting.webp" width="100%" align="top" alt="Cut it: Drag the ends to what matters. The rest is gone from the file"><img src="docs/cropping.webp" width="100%" align="top" alt="Crop it: What's cut off stays until you're done"></p>
 
