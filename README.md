@@ -4,7 +4,7 @@
 <sub>One small program. No installer, no account. Online only for links and new versions, if you switch those on.</sub></p>
 
 - **Print Screen,** then drag an area or click a window.
-- **Draw on it** first or afterwards: arrows, boxes, text, numbers, blur and more.
+- **Draw on it** first or afterwards: arrows, boxes, text, numbers, blur and more. What you pixelate or blur is really gone, so nobody can work it out again.
 - **You choose what happens next:** copied, saved, both, or it asks.
 - **Record** a video or a GIF of any part of the screen, with sound if you like, and cut off what you don't need.
 - **Scrolling shots** turn a long page into one picture, and any shot can be cropped.

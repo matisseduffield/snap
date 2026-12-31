@@ -15,7 +15,7 @@
 
 - `machine.rs` is the PC as the app sees it, and `win.rs` and `win/` are the real one.
 - `src/app` is what's seen: `cover.rs` (taking a shot and drawing on it, with cropping in `cover/crop.rs`), `film.rs` (while it records or scrolls), `card.rs` (after it), `popup_page.rs`, `window.rs`, `settings.rs`.
-- `marks.rs` holds what's drawn on a shot, `bake.rs` puts it into the picture, `effects.rs` has blur and the like, `crop.rs` the frame of a crop.
+- `marks.rs` holds what's drawn on a shot, `bake.rs` puts it into the picture, `effects.rs` has blur and the like (Pixelate and Blur are made from what's around them, never from what they cover, so there's nothing to work back), `crop.rs` the frame of a crop.
 - `reading.rs` cuts a long picture into parts that Windows can read, and `win.rs` has them read.
 - `app/cut.rs` cuts a recording on its card. `cut.rs` keeps the part and shows what's in it, and `win/film/back.rs` takes a video apart. The part is made anew from the first frame on, so nothing of what was cut off is left in the file. The whole one goes to the Recycle Bin once the new file is there, and stays if something else has it open.
 - `film.rs` and `win/film.rs` record, `gif.rs` writes GIFs, `scroll.rs` puts a long page together.

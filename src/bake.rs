@@ -98,7 +98,7 @@ fn changes(shot: &RgbaImage, marks: &[Mark], known: &[Option<Patch>]) -> Vec<Opt
                 let under: Vec<_> = below.iter().map(|at| (&marks[*at], all[*at].clone())).collect();
                 let mut mark = mark.clone();
                 mark.moved(vec2(-around.left as f32, -around.top as f32));
-                let (area, picture) = effects::patch(&mark, &painted(shot, around, &[], &under, true))?;
+                let (area, picture) = effects::patch_of(&mark, &painted(shot, around, &[], &under, true), (around.left, around.top))?;
                 (area.moved(around.left, around.top), picture)
             };
             Some(Arc::new(Change { area, picture, of }))
@@ -534,17 +534,29 @@ mod tests {
     const EFFECTS: [Tool; 5] = [Tool::Blur, Tool::Pixels, Tool::Marker, Tool::Eraser, Tool::Magnify];
 
     #[test]
-    fn what_is_hidden_stays_hidden_below_another_effect() {
-        let shot = RgbaImage::from_fn(200, 100, |x, _| Rgba(if x % 6 < 3 { [255; 4] } else { [0, 0, 0, 255] }));
-        let over = |tool| mark(tool, (20.0, 20.0), (180.0, 80.0));
-        // Two in the same colour beside each other are the least there is to see of a stripe.
-        let far = |picture: &RgbaImage| (70..130).map(|x| picture.get_pixel(x, 50)[0].abs_diff(picture.get_pixel(x + 3, 50)[0])).max().unwrap();
-        assert_eq!(far(&shot), 255);
+    fn the_finished_picture_is_the_same_whatever_was_hidden() {
+        let whole = Cut::Square(Box2::new(0, 0, 200, 100));
+        let paper = RgbaImage::from_pixel(200, 100, Rgba([255; 4]));
+        let words = |words: &str| Mark { words: words.into(), style: Style { size: 16.0, ..Style::of(Tool::Text) }, ..mark(Tool::Text, (30.0, 40.0), (30.0, 40.0)) };
+        let hidden = ["", "hunter2", "Maple-4821", "iiiiiiiiii", "WWWWWWWW"];
         for hides in [Tool::Blur, Tool::Pixels] {
-            for then in EFFECTS {
-                let done = bake(&shot, &Cut::Square(Box2::new(0, 0, 200, 100)), &[over(hides), over(then)]);
-                assert!(far(&done) < 60, "{then:?} over {hides:?}: {}", far(&done));
+            for then in EFFECTS.map(Some).into_iter().chain([None]) {
+                let over: Vec<Mark> = [Some(hides), then].into_iter().flatten().map(|tool| mark(tool, (20.0, 30.0), (180.0, 80.0))).collect();
+                // On the shot, and drawn on it before.
+                let on = hidden.map(|secret| bake(&bake(&paper, &whole, &[words(secret)]), &whole, &over));
+                let below = hidden.map(|secret| bake(&paper, &whole, &[&[words(secret)], &over[..]].concat()));
+                assert!(on.iter().chain(&below).all(|picture| *picture == on[0]), "{then:?} over {hides:?}");
             }
+        }
+    }
+
+    #[test]
+    fn nothing_shines_through_on_a_picture_that_is_see_through() {
+        let whole = Cut::Square(Box2::new(0, 0, 200, 100));
+        let shot = |every: u32| RgbaImage::from_fn(200, 100, |x, y| Rgba([200, 200, 200, if (30..170).contains(&x) && (40..70).contains(&y) && x % every == 0 { 255 } else { 0 }]));
+        for hides in [Tool::Blur, Tool::Pixels] {
+            let [a, b] = [2, 7].map(|every| bake_on(&shot(every), &whole, &[mark(hides, (20.0, 30.0), (180.0, 80.0))], true));
+            assert!(a == b, "{hides:?}");
         }
     }
 
@@ -557,9 +569,10 @@ mod tests {
         // A highlighter leaves the line where it is, in both of their colours.
         assert_eq!(over(Tool::Marker).get_pixel(150, 100), &Rgba([0xF2, 0x36, 0, 255]));
         assert_eq!(over(Tool::Marker).get_pixel(150, 80), &Rgba([0xFF, 0xE6, 0, 255]));
-        // The others change it as they change the shot.
-        assert!((60..250).contains(&over(Tool::Blur).get_pixel(150, 100)[1]));
-        assert!((60..250).contains(&over(Tool::Pixels).get_pixel(150, 100)[1]));
+        // The others change it as they change the shot. Those that hide leave nothing of its red.
+        for hides in [Tool::Blur, Tool::Pixels] {
+            assert!(over(hides).get_pixel(150, 100)[1] > 150, "{hides:?}");
+        }
         assert_eq!(over(Tool::Eraser).get_pixel(150, 100), &Rgba([255; 4]));
         assert!(over(Tool::Magnify).get_pixel(150, 103)[1] < 70, "twice as thick");
     }

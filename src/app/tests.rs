@@ -882,7 +882,7 @@ fn marks_stay_where_they_belong_and_can_still_be_changed_after_a_crop() {
     assert_eq!(saved.dimensions(), (220, 140));
     let red = |x: u32, y: u32| saved.get_pixel(x, y).0 == snap::marks::RED;
     assert!(red(30, 65) && red(40, 120) && !red(20, 65));
-    // The blocks are made of the dots that were there, not of the cropped ones.
+    // The blocks are the ones that were there, not those of a cropped shot.
     let shot = RgbaImage::from_fn(400, 300, |x, y| image::Rgba([x as u8, y as u8, (x >> 8 << 4 | y >> 8) as u8, 255]));
     let (area, blocks) = snap::effects::patch(&before[1], &shot).unwrap();
     assert_eq!(saved.get_pixel(area.left as u32 + 3 - 80, area.top as u32 + 3 - 60), blocks.get_pixel(3, 3));
