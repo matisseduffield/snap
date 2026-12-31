@@ -290,6 +290,7 @@ impl App {
             // Windows may have given the focus to nobody.
             platform::watch();
             app.look_outside();
+            app.asks_again();
             motion::begin(&cc.egui_ctx, opening());
         }
         app
@@ -892,6 +893,16 @@ impl App {
 
     // ------------------------------------------------------------ what comes in from outside
 
+    /// Whether the card that asks about new versions is there this time.
+    fn asks_again(&self) {
+        notice::opened(&self.ctx, &self.updates, (!cfg!(test)).then(platform::room));
+    }
+
+    /// How much higher the window is for it.
+    fn extra(&self) -> f32 {
+        if self.page == Page::Main { notice::extra(&self.ctx, self.whole().y - 2.0 * ROOM) } else { 0.0 }
+    }
+
     fn take_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -914,6 +925,7 @@ impl App {
                     (self.opened, self.had_focus, self.size) = (Instant::now(), false, Vec2::ZERO);
                     self.leaving = false;
                     self.look_outside();
+                    self.asks_again();
                     // Written down once it has closed: saving takes a moment, and the popup would come that much later.
                     let here = platform::anchor();
                     self.elsewhere |= self.prefs.anchor != here;
@@ -1072,9 +1084,12 @@ impl App {
             return self.next_card();
         }
         let whole = self.whole();
-        let sheet = Rect::from_min_size(Pos2::ZERO, whole).shrink(ROOM);
+        let extra = self.extra();
+        let all = Rect::from_min_size(Pos2::ZERO, whole + vec2(0.0, extra)).shrink(ROOM);
+        let sheet = notice::beside(&ctx, all, extra);
+        let asks = notice::card_at(&ctx, all);
         let (focused, escape, beside) = ctx.input(|i| {
-            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)));
+            let beside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| !sheet.contains(at) && !(self.page == Page::Main && notice::on_badge(&self.updates, sheet, at)) && !asks.is_some_and(|card| card.contains(at)));
             (i.viewport().focused == Some(true), i.key_pressed(Key::Escape), beside)
         });
         let left = !focused && self.had_focus && self.opened.elapsed() > Duration::from_millis(250);
@@ -1099,14 +1114,16 @@ impl App {
         }
         let flip = motion::run(&ctx, flipped(), motion::SMOOTH).map_or(1.0, |gone| motion::ease(gone / motion::SMOOTH));
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-            let sheet = sheet.translate(vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open) + 4.0 * (1.0 - left_over))));
+            let up = vec2(0.0, motion::near(ui.ctx(), 8.0 * (1.0 - open) + 4.0 * (1.0 - left_over)));
+            let (sheet, all) = (sheet.translate(up), all.translate(up));
             ui.multiply_opacity(open * left_over);
             look::sheet(ui.painter(), sheet);
             // Another page of the popup comes in while its box is already there.
             let mut page = part(ui, ui.max_rect());
             page.multiply_opacity(flip);
             let whole = std::mem::replace(ui, page);
-            match self.page {
+            let page = self.page;
+            match page {
                 Page::Menu => self.menu(ui, sheet),
                 Page::Main => {
                     self.main(ui, sheet);
@@ -1122,12 +1139,17 @@ impl App {
             }
             *ui = whole;
             self.draw_toast(ui, sheet);
+            if page == Page::Main && self.page == Page::Main && self.open && self.panel.is_none() && self.cover.is_none()
+                && let Some(answer) = notice::ask(ui, all, NAME, mark)
+            {
+                self.updates.answer(answer);
+            }
         });
         if self.panel.is_some() || self.cover.is_some() || !self.open {
             // It's another window from the next frame on, or none.
             return;
         }
-        let size = (self.whole() * ctx.pixels_per_point()).round();
+        let size = ((self.whole() + vec2(0.0, self.extra())) * ctx.pixels_per_point()).round();
         if size != self.size {
             self.size = size;
             ctx.request_repaint();
@@ -1237,8 +1259,8 @@ impl App {
     }
 
     fn flip_along(&mut self) {
-        if self.machine.start_along(!self.along).is_err() {
-            self.say_bad("Windows refused that");
+        if let Err(why) = self.machine.start_along(!self.along) {
+            self.say_bad(if popup::store::from_store() { &why } else { "Windows refused that" });
         }
         self.along = self.machine.starts_along();
     }
@@ -1355,7 +1377,7 @@ impl eframe::App for App {
             return;
         }
         self.take_events();
-        notice::tend(&self.updates, NAME, self.is_free());
+        notice::tend(&self.updates, NAME, self.is_free(), true);
         self.lend_keys();
     }
 

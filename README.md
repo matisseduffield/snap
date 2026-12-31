@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/banner.webp" alt="Snap: screenshots, videos and GIFs of just the part you want"></p>
 
 <p align="center"><a href="https://github.com/matisseduffield/snap/releases/latest/download/Snap.exe"><img src="docs/download.webp" width="260" alt="Download for Windows"></a><br>
-<sub>One small program. No installer, no account. Online only for links and new versions, if you switch those on.</sub></p>
+<sub>One small program. No installer, no account. Online only for links and new versions, if you say yes to those.</sub></p>
 
 - **Print Screen,** then drag an area or click a window.
 - **Draw on it** first or afterwards: arrows, boxes, text, numbers, blur and more. What you pixelate or blur is really gone, so nobody can work it out again.

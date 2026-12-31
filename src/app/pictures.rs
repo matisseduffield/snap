@@ -381,3 +381,17 @@ fn pictures() {
         }
     });
 }
+
+/// The card that asks about new versions: `SNAP_PICTURES=<folder> cargo test only_the_question -- --ignored`
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn only_the_question() {
+    let mut s = Screen::on(desk(), 2.0);
+    filled(&mut s);
+    s.app.updates.pretend_new();
+    s.open(false);
+    save("asks", &s);
+    s.app.updates.answer(renew::Answer::Itself);
+    s.window(Section::About);
+    save("asks about", &s);
+}
