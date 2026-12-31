@@ -241,7 +241,8 @@ fn nowhere(screen: &mut Screen) {
 
 #[test]
 fn saving_from_the_card_says_so_only_once_it_is_true() {
-    let mut screen = screen(|prefs| prefs.tasks = Way::Copy.tasks());
+    // The card stays, however long the saving takes.
+    let mut screen = screen(|prefs| (prefs.tasks, prefs.card_stays) = (Way::Copy.tasks(), 0));
     nowhere(&mut screen);
     screen.shoot(Job::Screen);
     screen.until(|app| app.card.is_some());
@@ -265,13 +266,13 @@ fn saving_from_the_card_says_so_only_once_it_is_true() {
 
 #[test]
 fn a_card_keeps_its_own_shot_when_an_earlier_one_is_saved() {
-    let mut screen = screen(|prefs| prefs.tasks = Way::Copy.tasks());
+    // The card stays, however long the saving takes.
+    let mut screen = screen(|prefs| (prefs.tasks, prefs.card_stays) = (Way::Copy.tasks(), 0));
     let earlier = Taken { picture: Arc::new(RgbaImage::new(10, 10)), at: (0, 0), ..Default::default() };
     screen.shoot(Job::Screen);
     screen.until(|app| app.card.is_some());
     screen.app.grant(card::Wish::Save, earlier);
-    screen.settle();
-    assert_eq!(screen.app.shots.all.len(), 1);
+    screen.until(|app| app.shots.all.len() == 1);
     assert_eq!(screen.app.card.as_ref().unwrap().taken.picture.dimensions(), (1280, 720));
 }
 
@@ -621,7 +622,7 @@ fn settings_and_shots_that_cannot_be_read_for_a_moment_are_not_saved_over() {
 fn on_a_low_screen_all_of_the_settings_can_be_reached() {
     // 1920 x 1080 at 200%, and an even lower one, both with a taskbar.
     for low in [(960, 492), (900, 391)] {
-        let mut screen = screen(|prefs| prefs.advanced = true);
+        let mut screen = screen(|_| {});
         screen.app.room = match low.1 {
             492 => |_| Some((960, 492)),
             _ => |_| Some((900, 391)),

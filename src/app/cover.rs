@@ -1495,7 +1495,7 @@ impl App {
             }
             Open::After => {
                 for (at, task) in self.tasks().enumerate() {
-                    let answer = row(line(at), task_look(task).0, task.name());
+                    let answer = row(line(at), task_look(task), task.name());
                     tick(&ctx, painter, line(at).right_center() - vec2(18.0, 0.0), 17.0, answer.id, self.prefs.does(task));
                     if answer.clicked() {
                         self.prefs.flip(task);
@@ -1548,18 +1548,18 @@ const OPTIONS: [Switch; 8] = [
     (Icon::Info, "Names on the bar", |prefs| &mut prefs.tips),
 ];
 
-pub(super) fn task_look(task: Task) -> (Icon, Color32) {
+pub(super) fn task_look(task: Task) -> Icon {
     match task {
-        Task::Draw => (Icon::Pen, BLUE),
-        Task::Copy => (Icon::Copy, VIOLET),
-        Task::Save => (Icon::Save, LEAF),
-        Task::SaveAs => (Icon::Folder, ORANGE),
-        Task::Pin => (Icon::Pin, PINK),
-        Task::Words => (Icon::Words, ORANGE),
-        Task::Path => (Icon::File, GREY),
-        Task::Show => (Icon::Open, TEAL),
-        Task::Card => (Icon::Card, BLUE),
-        Task::Link => (Icon::Link, TEAL),
+        Task::Draw => Icon::Pen,
+        Task::Copy => Icon::Copy,
+        Task::Save => Icon::Save,
+        Task::SaveAs => Icon::Folder,
+        Task::Pin => Icon::Pin,
+        Task::Words => Icon::Words,
+        Task::Path => Icon::File,
+        Task::Show => Icon::Open,
+        Task::Card => Icon::Card,
+        Task::Link => Icon::Link,
     }
 }
 

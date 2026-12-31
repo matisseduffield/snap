@@ -122,7 +122,7 @@ fn what_goes_wrong_is_said_and_the_shot_is_still_there() {
 fn a_place_is_chosen_with_a_key_that_is_never_kept_as_it_is() {
     let mut screen = screen(|_| {});
     screen.window(Section::Link);
-    assert!(!screen.has("Make a link for each shot") && !screen.has("Custom"));
+    assert!(!screen.has("Make a link for each shot"));
     screen.press("Get a key");
     assert!(screen.pc.take().contains(&Did::Browsed("https://api.imgbb.com/".into())));
     screen.press("Use this");
@@ -288,7 +288,7 @@ fn keys_that_cannot_be_read_for_a_moment_are_not_saved_over() {
 
 #[test]
 fn an_upload_file_is_only_filled_in_and_says_where_it_goes() {
-    let mut screen = screen(|prefs| prefs.advanced = true);
+    let mut screen = screen(|_| {});
     let file = screen.folder.join("mine.sxcu");
     std::fs::create_dir_all(&screen.folder).unwrap();
     std::fs::write(&file, r#"{"Version": "15.0.0", "Name": "Mine", "DestinationType": "ImageUploader", "RequestMethod": "POST", "RequestURL": "https://up.example/new", "Headers": {"X-Room": "4"}, "Body": "MultipartFormData", "FileFormName": "pic", "URL": "{json:link}"}"#).unwrap();
@@ -362,7 +362,7 @@ fn pressing_link_again_after_saving_does_not_block_that_shot() {
 #[test]
 fn what_is_online_can_be_taken_away_after_its_file_is_gone() {
     for how in ["moved in Explorer", "to the Recycle Bin", "the list is forgotten"] {
-        let mut screen = at(Place::Storage, |prefs| prefs.advanced = true);
+        let mut screen = at(Place::Storage, |_| {});
         shot(&mut screen);
         press_link(&mut screen);
         screen.until(|app| !app.shots.all[0].undo.is_empty());
@@ -436,7 +436,7 @@ fn a_shot_that_was_only_copied_can_be_taken_offline_too() {
 
 #[test]
 fn what_is_forgotten_is_gone_from_the_copy_for_a_new_version_too() {
-    let mut screen = linked(|prefs| prefs.advanced = true);
+    let mut screen = linked(|_| {});
     shot(&mut screen);
     screen.app.put_card_away();
     // As `renew` does it.
