@@ -338,8 +338,7 @@ fn pictures() {
                     screen.window(section);
                     screen.point(pos2(700.0, 520.0));
                     save("k0 nothing yet", &screen);
-                    screen.app.prefs.advanced = true;
-                    for place in Place::ALL {
+                            for place in Place::ALL {
                         let desk = screen.app.desk().unwrap();
                         desk.place = place;
                         if place == Place::Storage {
@@ -362,7 +361,6 @@ fn pictures() {
                     screen.app.panel.as_mut().unwrap().scroll = 9999.0;
                     screen.wait(1.0);
                     save("k6 storage below", &screen);
-                    screen.app.prefs.advanced = false;
                     let desk = screen.app.desk().unwrap();
                     (desk.place, desk.now.imgbb) = (Place::ImgBb, "made0up0key0for0a0picture0only00".into());
                     screen.app.use_place();
@@ -374,11 +372,10 @@ fn pictures() {
                 screen.wait(0.5);
                 save(&format!("g{} {section:?}", at + 1), &screen);
                 if !matches!(section, Section::Shots | Section::About | Section::Link) {
-                    screen.app.prefs.advanced = true;
-                    screen.wait(1.0);
+                            screen.wait(1.0);
                     screen.app.panel.as_mut().unwrap().scroll = 9999.0;
                     screen.wait(1.0);
-                    save(&format!("g{} {section:?} advanced", at + 1), &screen);
+                    save(&format!("g{} {section:?}, below", at + 1), &screen);
                 }
             });
         }

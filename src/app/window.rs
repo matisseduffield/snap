@@ -12,13 +12,6 @@ const GAP: f32 = 12.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section { Shots, After, Capture, Record, Link, Files, Keys, General, About }
 
-impl Section {
-    /// Whether it has options that are only there when asked for.
-    pub(super) fn has_more(self) -> bool {
-        !matches!(self, Self::Keys | Self::Link)
-    }
-}
-
 pub struct Panel {
     pub section: Section,
     /// Resetting has been asked about.
@@ -96,17 +89,8 @@ pub(super) fn search_field(ui: &egui::Ui, room: Rect, panel: &mut Panel, says: &
 
 /// What was looked for isn't there.
 pub(super) fn nothing(ui: &egui::Ui, room: Rect) {
-    badge(ui.painter(), pos2(room.center().x, 250.0), Icon::Lens, GREY, 56.0);
+    sign(ui.painter(), pos2(room.center().x, 250.0), Icon::Lens, 34.0, ICON);
     write_mid(ui.painter(), pos2(room.center().x, 304.0), "Nothing like that", bold(16.0), 300.0, TEXT);
-}
-
-/// Two buttons in a row that end at the right. Whether the first and the second were pressed.
-pub(super) fn two(ui: &egui::Ui, end: Pos2, no: &str, yes: &str, kind: Kind) -> (bool, bool) {
-    let wide = button_width(ui, yes, false).max(66.0);
-    let done = Rect::from_min_size(end - vec2(wide, 16.0), vec2(wide, 32.0));
-    let wide = button_width(ui, no, false);
-    let cancel = Rect::from_min_size(done.min - vec2(wide + 8.0, 0.0), vec2(wide, 32.0));
-    (button(ui, cancel, Id::unique("no"), no, None, Kind::Quiet, true), button(ui, done, Id::unique("yes"), yes, None, kind, true))
 }
 
 impl App {
@@ -160,31 +144,32 @@ impl App {
         painter.vline(side.right() - 0.5, side.y_range(), Stroke::new(1.0, white(14)));
         // On the lowest of screens it's all a little closer together.
         let close = (side.height() / 450.0).min(1.0);
-        write(painter, pos2(18.0, 33.0 * close), NAME, bold(16.0), 100.0, TEXT);
+        mark(painter, pos2(33.0, 33.0 * close), 28.0 * close);
+        write(painter, pos2(56.0, 33.0 * close), NAME, bold(16.0), 100.0, TEXT);
         let place = |top: f32| Rect::from_min_size(pos2(10.0, top * close), vec2(SIDE - 21.0, 34.0 * close));
         let foot = side.height() / close;
         // What's found is from all of them, so none is lit.
         let now = self.panel.as_ref().filter(|panel| panel.section == Section::Shots || panel.search.is_empty()).map(|panel| panel.section);
         let many = self.shots.all.len();
         let rows = [
-            (Section::Shots, 61.0, Icon::Photos, VIOLET, "Shots", if many > 0 { many.to_string() } else { String::new() }),
-            (Section::Capture, 113.0, Icon::Area, BLUE, "Taking a shot", String::new()),
-            (Section::Record, 149.0, Icon::Cam, RED, "Recording", String::new()),
-            (Section::After, 185.0, Icon::Zap, ORANGE, "After a shot", String::new()),
-            (Section::Link, 221.0, Icon::Link, TEAL, "Link to share", String::new()),
-            (Section::Files, 257.0, Icon::Folder, LEAF, "Files", String::new()),
-            (Section::Keys, 293.0, Icon::Keys, PINK, "Keys", String::new()),
-            (Section::General, 329.0, Icon::Sliders, GREY, "General", String::new()),
-            (Section::About, foot - 44.0, Icon::Info, GREY, "About", String::new()),
+            (Section::Shots, 61.0, Icon::Photos, "Shots", if many > 0 { many.to_string() } else { String::new() }),
+            (Section::Capture, 113.0, Icon::Area, "Taking a shot", String::new()),
+            (Section::Record, 149.0, Icon::Cam, "Recording", String::new()),
+            (Section::After, 185.0, Icon::Zap, "After a shot", String::new()),
+            (Section::Link, 221.0, Icon::Link, "Link to share", String::new()),
+            (Section::Files, 257.0, Icon::Folder, "Files", String::new()),
+            (Section::Keys, 293.0, Icon::Keys, "Keys", String::new()),
+            (Section::General, 329.0, Icon::Sliders, "General", String::new()),
+            (Section::About, foot - 44.0, Icon::Info, "About", String::new()),
         ];
         painter.hline(20.0..=SIDE - 21.0, 104.5 * close, Stroke::new(1.0, white(16)));
-        for (section, top, icon, colour, words, end) in rows {
+        for (section, top, icon, words, end) in rows {
             let rect = place(top);
             let answer = press(ui, rect, Id::unique(("section", section)), words);
             let on = motion::turn(&ctx, answer.id.with("on"), now == Some(section), motion::QUICK);
             glow(painter, rect, 9.0, 26, on.max(0.45 * near(&ctx, &answer)));
             focused(painter, rect, 9.0, &answer);
-            badge(painter, rect.left_center() + vec2(20.0, 0.0), icon, colour, 22.0);
+            sign(painter, rect.left_center() + vec2(20.0, 0.0), icon, 18.0, ICON.lerp_to_gamma(TEXT, on));
             write(painter, rect.left_center() + vec2(41.0, 0.0), words, medium(14.0), 100.0, TEXT);
             write_to(painter, rect.right_center() - vec2(10.0, 0.0), &end, medium(12.5), 60.0, QUIET);
             if section == Section::About {
@@ -312,9 +297,9 @@ impl App {
         let now = self.now();
         let week = self.shots.all.iter().filter(|shot| now.saturating_sub(shot.at) < 7 * 86_400).count();
         let tiles = [
-            (Icon::Photos, VIOLET, self.shots.all.len().to_string(), "Shots"),
-            (Icon::Calendar, ORANGE, week.to_string(), "This week"),
-            if self.linked() { (Icon::Link, TEAL, "Offline".to_owned(), "But for your links") } else { (Icon::Lock, LEAF, "Offline".to_owned(), "Never uploads") },
+            (Icon::Photos, self.shots.all.len().to_string(), "Shots"),
+            (Icon::Calendar, week.to_string(), "This week"),
+            if self.linked() { (Icon::Link, "Offline".to_owned(), "But for your links") } else { (Icon::Lock, "Offline".to_owned(), "Never uploads") },
         ];
         let top = middle.y + 130.0;
         const WIDE: f32 = 132.0;
@@ -322,10 +307,10 @@ impl App {
         if notice::has_card(&self.updates) {
             notice::card(ui, Rect::from_min_size(pos2(left, top), vec2(3.0 * WIDE + 20.0, 104.0)), &self.updates, NAME);
         } else {
-            for (at, (icon, colour, number, words)) in tiles.into_iter().enumerate() {
+            for (at, (icon, number, words)) in tiles.into_iter().enumerate() {
                 let rect = Rect::from_min_size(pos2(left + at as f32 * (WIDE + 10.0), top), vec2(WIDE, 104.0));
                 card(painter, rect);
-                badge(painter, rect.min + vec2(27.0, 27.0), icon, colour, 26.0);
+                sign(painter, rect.min + vec2(27.0, 27.0), icon, 18.0, ICON);
                 write(painter, rect.min + vec2(14.0, 62.0), &number, bold(17.0), WIDE - 28.0, TEXT);
                 write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), WIDE - 28.0, QUIET);
             }

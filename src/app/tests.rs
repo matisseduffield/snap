@@ -519,15 +519,13 @@ fn print_screen_and_page_up_both_take_an_area_and_each_can_go() {
 }
 
 #[test]
-fn every_settings_page_is_drawn_with_everything_open() {
-    for advanced in [false, true] {
-        let mut screen = screen(|prefs| prefs.advanced = advanced);
-        for section in [Section::After, Section::Capture, Section::Files, Section::Keys, Section::General, Section::About, Section::Shots] {
-            screen.window(section);
-            screen.app.panel.as_mut().unwrap().scroll = 9999.0;
-            screen.settle();
-            assert!(screen.texts.iter().all(|(_, rect)| rect.right() <= WINDOW.x), "{section:?}");
-        }
+fn every_settings_page_is_drawn_from_end_to_end() {
+    let mut screen = screen(|_| {});
+    for section in [Section::After, Section::Capture, Section::Record, Section::Link, Section::Files, Section::Keys, Section::General, Section::About, Section::Shots] {
+        screen.window(section);
+        screen.app.panel.as_mut().unwrap().scroll = 9999.0;
+        screen.settle();
+        assert!(screen.texts.iter().all(|(_, rect)| rect.right() <= WINDOW.x), "{section:?}");
     }
 }
 
@@ -550,11 +548,10 @@ fn a_setting_is_found_by_other_words_and_changed_right_there() {
     assert!(screen.has("Lines across the screen") && screen.has("Taking a shot") && !screen.has("Sounds"), "{:?}", screen.words());
     screen.press("Lines across the screen");
     assert!(screen.app.prefs.cross);
-    // Also what's behind the advanced options, which stay the way they are.
     screen.key(Key::Escape);
     screen.write("magnifier square");
     screen.press("Square magnifying glass");
-    assert!(screen.app.prefs.lens_square && !screen.app.prefs.advanced);
+    assert!(screen.app.prefs.lens_square);
     screen.write("nonsense");
     assert!(screen.has("Nothing like that"));
     screen.press("Files");
@@ -721,14 +718,12 @@ fn sounds_are_off_until_they_are_switched_on_and_as_loud_as_asked() {
     let mut screen = self::screen(|_| {});
     screen.window(Section::General);
     let volume = screen.place("Volume");
-    screen.click(pos2(620.0, volume.y));
+    screen.click(pos2(720.0, volume.y));
     assert_eq!(screen.app.prefs.sounds, 0, "it's out of reach while they're off");
     screen.click(pos2(780.0, screen.texts.iter().filter(|(t, _)| t == "Sounds").map(|(_, at)| at.center().y).fold(0.0, f32::max)));
     assert_eq!(screen.app.prefs.sounds, 50);
-    let end = screen.place("50%");
-    screen.drag(pos2(end.x - 110.0, end.y), pos2(end.x + 40.0, end.y));
+    screen.drag(pos2(710.0, volume.y), pos2(810.0, volume.y));
     assert_eq!((screen.app.prefs.sounds, screen.app.prefs.loud), (100, 100));
-    assert!(screen.has("100%"));
     assert!(screen.app.prefs.shutter, "it came along");
     // A shot has its shutter, unless that's switched off by itself. And it can be the only one that's on.
     for (shutter, sounds) in [(true, 100), (false, 100), (true, 0)] {
@@ -1182,12 +1177,8 @@ fn looking_for_versions_is_off_until_its_switched_on() {
     // Putting everything back switches it off too.
     s.press("Tell me about new versions");
     s.app.open_window(Section::General);
-    s.app.prefs.advanced = true;
-    for _ in 0..2 {
-        s.app.panel.as_mut().unwrap().scroll = 9999.0;
-        s.settle();
-    }
-    s.press("Reset");
+    s.settle();
+    s.press("Reset settings");
     s.press("Reset");
     assert!(!s.app.updates.on());
 }

@@ -7,15 +7,15 @@ const HEAD: f32 = 68.0;
 const LINE: f32 = 59.0;
 const FOOT: f32 = 54.0;
 
-fn look(place: Place) -> (Place, Icon, Color32, &'static str) {
-    let (icon, colour) = match place {
-        Place::ImgBb => (Icon::Photo, SKY),
-        Place::Catbox => (Icon::Cat, ORANGE),
-        Place::Imgur => (Icon::Photos, LEAF),
-        Place::Storage => (Icon::Layers, TEAL),
-        Place::Custom => (Icon::Link, VIOLET),
+fn look(place: Place) -> (Place, Icon, &'static str) {
+    let icon = match place {
+        Place::ImgBb => Icon::Photo,
+        Place::Catbox => Icon::Cat,
+        Place::Imgur => Icon::Photos,
+        Place::Storage => Icon::Layers,
+        Place::Custom => Icon::Link,
     };
-    (place, icon, colour, place.name())
+    (place, icon, place.name())
 }
 
 /// What somebody should know before choosing it.
@@ -59,11 +59,11 @@ fn fields<'a>(place: Place, all: &'a mut Accounts, pass: &'a mut String) -> Vec<
 
 impl App {
     pub(super) fn link_page(&mut self, stack: &mut Stack) {
-        if stack.found.is_some() {
-            stack.rows("", |rows| {
-                if rows.button(Icon::Link, TEAL, "Where links are made", "Show") {
+        if stack.found() {
+            stack.whole("", |rows| {
+                if rows.button(Icon::Link, "Where links are made", "Show") {
                     self.panel = Some(window::Panel::at(Section::Link));
-                    motion::jump(rows.ui.ctx(), rolled(), 0.0);
+                    motion::jump(rows.rows.ui().ctx(), rolled(), 0.0);
                 }
             });
         } else {
@@ -71,29 +71,20 @@ impl App {
             self.choose_place(stack);
         }
         if let Some(place) = self.prefs.link_to {
-            stack.rows("Links", |rows| {
+            stack.left("Links", |rows| {
                 let mut on = self.prefs.does(Task::Link);
-                if rows.switch(Icon::Zap, ORANGE, "Make a link for each shot", &mut on) {
+                if rows.switch(Icon::Zap, "Make a link for each shot", &mut on) {
                     self.prefs.flip(Task::Link);
                 }
                 rows.off = !on;
-                rows.switch(Icon::Copy, VIOLET, "Copy the link, not the picture", &mut self.prefs.link_first);
-                rows.off = false;
+                rows.switch(Icon::Copy, "Copy the link, not the picture", &mut self.prefs.link_first);
+            });
+            stack.right("What’s sent", |rows| {
                 if place.takes_webp() {
-                    rows.switch(Icon::Layers, TEAL, "Smaller files for links", &mut self.prefs.link_small);
+                    rows.switch(Icon::Layers, "Smaller files for links", &mut self.prefs.link_small);
                 }
                 if !place.days().is_empty() {
-                    rows.choose(Icon::Calendar, BLUE, "Links last", place.days(), &mut self.prefs.link_days);
-                }
-            });
-        }
-        if stack.found.is_none() {
-            stack.rows("", |rows| {
-                if rows.switch(Icon::Sliders, GREY, "Advanced options", &mut self.prefs.advanced)
-                    && let Some(panel) = &mut self.panel
-                {
-                    // Up to the places that just came.
-                    panel.scroll = 0.0;
+                    rows.choose(Icon::Calendar, "Links last", place.days(), &mut self.prefs.link_days);
                 }
             });
         }
@@ -102,12 +93,7 @@ impl App {
     fn choose_place(&mut self, stack: &mut Stack) {
         let used = self.prefs.link_to;
         let Some(place) = self.desk().map(|desk| desk.place) else { return };
-        let rare = |place: &Place| !Place::USUAL.contains(place);
-        let chosen = if self.prefs.advanced || rare(&place) || used.as_ref().is_some_and(rare) {
-            tiles_with(stack, "", Place::ALL.map(look), Some(place), used)
-        } else {
-            tiles_with(stack, "", Place::USUAL.map(look), Some(place), used)
-        };
+        let chosen = tiles_with(stack, "", Place::ALL.map(look), Some(place), used);
         if let (Some(chosen), Some(desk)) = (chosen, self.desk()) {
             desk.place = chosen;
             stack.ui.ctx().memory_mut(|m| m.stop_text_input());
@@ -132,8 +118,8 @@ impl App {
         let ui = stack.ui;
         let painter = ui.painter();
         card(painter, rect);
-        let (_, icon, colour, name) = look(place);
-        badge(painter, rect.min + vec2(37.0, 36.0), icon, colour, 42.0);
+        let (_, icon, name) = look(place);
+        sign(painter, rect.min + vec2(37.0, 36.0), icon, 26.0, ICON);
 
         // The fields, one after the other in halves of a line.
         let (left, wide) = (rect.left() + 16.0, rect.width() - 32.0);

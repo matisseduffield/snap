@@ -187,7 +187,6 @@ pub struct Prefs {
     /// The shutter when a shot is taken, also without the other sounds.
     pub shutter: bool,
     pub still: bool,
-    pub advanced: bool,
     /// Which jobs it has heard of, so that new ones get their keys once.
     pub knows: usize,
 }
@@ -225,7 +224,7 @@ impl Default for Prefs {
                 (Job::Unpin, None),
             ],
             before_others: true,
-            icon_click: IconClick::Popup, to_clips: true, sounds: 0, loud: 50, shutter: false, still: false, advanced: false, knows: Job::ALL.len(),
+            icon_click: IconClick::Popup, to_clips: true, sounds: 0, loud: 50, shutter: false, still: false, knows: Job::ALL.len(),
         }
     }
 }

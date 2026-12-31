@@ -67,6 +67,16 @@ pub fn draw(painter: &Painter, at: Pos2, icon: Icon, size: f32, width: f32, ink:
     }
 }
 
+/// What can be drawn in front of a row.
+pub type Sign = Icon;
+
+/// The one colour of every icon. Only logos have their own, and what says how something is.
+pub const ICON: Color32 = QUIET;
+
+pub fn sign(painter: &Painter, middle: Pos2, icon: Sign, size: f32, ink: Color32) {
+    draw(painter, middle, icon, size * 0.92, 1.6, ink);
+}
+
 /// A drawing on a coloured tile.
 pub fn badge(painter: &Painter, middle: Pos2, icon: Icon, colour: Color32, size: f32) {
     painter.rect_filled(Rect::from_center_size(middle, Vec2::splat(size)), round(size * 0.27), colour);
@@ -285,7 +295,7 @@ pub fn part(ui: &egui::Ui, area: Rect) -> egui::Ui {
 }
 
 pub fn card(painter: &Painter, rect: Rect) {
-    painter.rect_filled(rect, round(13.0), CARD);
+    painter.rect_filled(rect, round(14.0), CARD);
 }
 
 /// The round tick of something that's picked, or the empty ring of what isn't.
@@ -322,30 +332,6 @@ pub fn field(ui: &egui::Ui, rect: Rect, id: Id, label: &str, example: &str, valu
     let edge = Stroke::new(1.0 + 0.5 * on, white(20).lerp_to_gamma(BLUE, on));
     ui.painter().set(back, egui::Shape::from(egui::epaint::RectShape::new(sheet, round(9.0), Color32::from_black_alpha(80), edge, StrokeKind::Inside)));
     answer.has_focus()
-}
-
-/// A few words next to each other, one of which counts. Gives back what was pressed.
-pub fn segments(ui: &egui::Ui, end: Pos2, name: &str, words: &[&str], on: usize) -> Option<usize> {
-    let sizes: Vec<f32> = words.iter().map(|w| layout(ui.painter(), w, bold(12.5), 200.0, TEXT).size().x.ceil() + 22.0).collect();
-    let all = Rect::from_min_max(pos2(end.x - sizes.iter().sum::<f32>() - 6.0, end.y - 15.0), pos2(end.x, end.y + 15.0));
-    ui.painter().rect_filled(all, round(9.0), Color32::from_black_alpha(90));
-    let (mut left, mut pressed) = (all.left() + 3.0, None);
-    for (at, (word, wide)) in words.iter().zip(sizes).enumerate() {
-        let rect = Rect::from_min_size(pos2(left, all.top() + 3.0), vec2(wide, 24.0));
-        left += wide;
-        let answer = press(ui, rect, Id::unique((name, at)), word);
-        let there = motion::turn(ui.ctx(), answer.id.with("on"), at == on, motion::QUICK);
-        if there > 0.0 {
-            let grown = Rect::from_center_size(rect.center(), rect.size() * (0.8 + 0.2 * there));
-            ui.painter().rect_filled(grown, round(7.0), Color32::from_rgb(0x4A, 0x50, 0x54).gamma_multiply(there));
-        }
-        focused(ui.painter(), rect, 7.0, &answer);
-        write_mid(ui.painter(), rect.center(), word, bold(12.5), wide, QUIET.lerp_to_gamma(TEXT, there.max(near(ui.ctx(), &answer))));
-        if answer.clicked() {
-            pressed = Some(at);
-        }
-    }
-    pressed
 }
 
 /// From 5 to 100 in steps of 5. Gives back where it is, also while it's being dragged, and whether it was let go there just now.

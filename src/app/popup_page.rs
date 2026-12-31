@@ -29,8 +29,8 @@ const CHOICES: [Option<Choice>; 10] = [
     Some(Choice::Along), Some(Choice::Quit),
 ];
 
-pub(super) const WAYS: [(Way, Icon, Color32, &str); 4] =
-    [(Way::Copy, Icon::Copy, VIOLET, "Clipboard"), (Way::Save, Icon::Folder, LEAF, "Folder"), (Way::Both, Icon::Layers, BLUE, "Both"), (Way::Ask, Icon::Question, ORANGE, "Ask me")];
+pub(super) const WAYS: [(Way, Icon, &str); 4] =
+    [(Way::Copy, Icon::Copy, "Clipboard"), (Way::Save, Icon::Folder, "Folder"), (Way::Both, Icon::Layers, "Both"), (Way::Ask, Icon::Question, "Ask me")];
 
 pub(super) fn job_look(job: Job) -> (Icon, Color32) {
     match job {
@@ -101,7 +101,7 @@ impl App {
         card(ui.painter(), foot);
         let now = self.prefs.way();
         let wide = (foot.width() - 6.0) / 4.0;
-        for (at, (way, _, _, words)) in WAYS.into_iter().enumerate() {
+        for (at, (way, _, words)) in WAYS.into_iter().enumerate() {
             let rect = Rect::from_min_size(foot.min + vec2(3.0 + at as f32 * wide, 3.0), vec2(wide, FOOT - 6.0));
             let answer = press(ui, rect, Id::unique(("way", at)), words);
             let there = motion::turn(ui.ctx(), answer.id.with("on"), now == Some(way), motion::QUICK);
@@ -180,22 +180,22 @@ impl App {
             };
             let rect = Rect::from_min_size(pos2(sheet.left() + MARGIN, top), vec2(WIDTH - 2.0 * MARGIN, OPTION));
             top += OPTION;
-            let of = |job: Job, words: &'static str| (job_look(job).0, job_look(job).1, words, None);
-            let (icon, colour, words, on) = match choice {
-                Choice::Update => (Icon::Get, BLUE, offer.as_deref().unwrap_or_default(), None),
+            let of = |job: Job, words: &'static str| (job_look(job).0, words, None);
+            let (icon, words, on) = match choice {
+                Choice::Update => (Icon::Get, offer.as_deref().unwrap_or_default(), None),
                 Choice::Everything => of(Job::Everything, "All screens"),
                 Choice::Again => of(Job::Again, "Same area again"),
                 Choice::Colour => of(Job::Colour, "Pick a colour"),
-                Choice::Window => (Icon::Photos, VIOLET, "Shots", None),
-                Choice::Folder => (Icon::Folder, ORANGE, "Open folder", None),
-                Choice::Settings => (Icon::Sliders, GREY, "Settings", None),
-                Choice::Along => (Icon::Windows, BLUE, "Start with Windows", Some(self.along)),
-                Choice::Quit => (Icon::Power, RED, "Quit Snap", None),
+                Choice::Window => (Icon::Photos, "Shots", None),
+                Choice::Folder => (Icon::Folder, "Open folder", None),
+                Choice::Settings => (Icon::Sliders, "Settings", None),
+                Choice::Along => (Icon::Windows, "Start with Windows", Some(self.along)),
+                Choice::Quit => (Icon::Power, "Quit Snap", None),
             };
             let answer = press(ui, rect, Id::unique(("choice", words)), words);
             glow(ui.painter(), rect, 10.0, 18, near(ui.ctx(), &answer));
             focused(ui.painter(), rect, 10.0, &answer);
-            badge(ui.painter(), rect.left_center() + vec2(23.0, 0.0), icon, colour, 26.0);
+            sign(ui.painter(), rect.left_center() + vec2(23.0, 0.0), icon, 18.0, ICON);
             write(ui.painter(), rect.left_center() + vec2(48.0, 0.0), words, bold(14.5), 180.0, TEXT);
             if let Some(on) = on {
                 toggle(ui, rect.right_center() - vec2(27.0, 0.0), answer.id, on);
