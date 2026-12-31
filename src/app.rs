@@ -1262,6 +1262,10 @@ impl App {
 
     fn quit(&mut self) {
         self.wind_up();
+        #[cfg(test)]
+        if tests::STAYS.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         platform::leave()
     }
 
@@ -1399,6 +1403,23 @@ fn notches(ctx: &egui::Context) -> f32 {
             _ => None,
         });
         turned.sum()
+    })
+}
+
+/// The same, for what goes in steps: a touchpad sends many small bits of a notch, and only a whole one counts.
+fn whole_notches(ctx: &egui::Context) -> i32 {
+    let more = notches(ctx);
+    if more == 0.0 {
+        return 0;
+    }
+    let id = egui::Id::new("bits of a notch");
+    ctx.data_mut(|data| {
+        let kept: f32 = data.get_temp(id).unwrap_or_default();
+        // Turning back starts again.
+        let sum = more + if kept * more < 0.0 { 0.0 } else { kept };
+        let whole = (sum + 0.001 * sum.signum()).trunc();
+        data.insert_temp(id, sum - whole);
+        whole as i32
     })
 }
 

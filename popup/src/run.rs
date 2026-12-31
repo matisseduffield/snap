@@ -11,6 +11,7 @@ use egui_winit::{
     accesskit_winit,
     winit::{
         application::ApplicationHandler,
+        dpi::PhysicalPosition,
         event::{KeyEvent, StartCause, WindowEvent},
         event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
         keyboard::{Key, KeyCode, PhysicalKey},
@@ -26,7 +27,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows_sys::Win32::{Foundation::HWND, Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow}, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT}, WindowsAndMessaging::*}};
+use windows_sys::Win32::{Foundation::{HWND, POINT, RECT}, Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute}, Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromWindow, ScreenToClient}, System::LibraryLoader::GetModuleHandleW, UI::{Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_SHIFT}, WindowsAndMessaging::*}};
 
 /// How long the graphics card is kept after the window went away. Whoever comes back within that doesn't wait for it.
 const KEEP: Duration = Duration::from_secs(20);
@@ -152,6 +153,14 @@ pub fn window_of(look: ViewportBuilder, make: impl FnOnce(&eframe::CreationConte
     let mut runner = Runner { look, make: Some(Box::new(make)), app: None, next: None, missed: None, wrong: None };
     it.run_app(&mut runner).map_err(|e| e.to_string())?;
     runner.wrong.map_or(Ok(()), Err)
+}
+
+/// Where the pointer is in the window, if it's over it.
+fn pointer() -> Option<PhysicalPosition<f64>> {
+    let window = window() as HWND;
+    let (mut at, mut size) = (POINT { x: 0, y: 0 }, RECT { left: 0, top: 0, right: 0, bottom: 0 });
+    let known = unsafe { GetCursorPos(&mut at) != 0 && ScreenToClient(window, &mut at) != 0 && GetClientRect(window, &mut size) != 0 };
+    (known && (0..size.right).contains(&at.x) && (0..size.bottom).contains(&at.y)).then(|| PhysicalPosition::new(at.x.into(), at.y.into()))
 }
 
 /// The pictures in the program's own file, sharp in every size.
@@ -575,6 +584,13 @@ impl Runner {
         if matches!(&event, WindowEvent::KeyboardInput { event, .. } if pastes(event)) {
             app.look_what_was_copied();
         }
+        // Windows only says where the pointer is once it moves. Whoever has it resting where the window comes up can press as well.
+        if let WindowEvent::MouseInput { device_id, .. } | WindowEvent::MouseWheel { device_id, .. } = event
+            && app.ctx.input(|i| i.pointer.latest_pos().is_none())
+            && let Some(position) = pointer()
+        {
+            let _ = app.input.on_window_event(&app.window, &WindowEvent::CursorMoved { device_id, position });
+        }
         let answer = app.input.on_window_event(&app.window, &event);
         if !answer.repaint {
             return;
@@ -601,6 +617,10 @@ mod tests {
     static AFTER: AtomicU32 = AtomicU32::new(0);
     static HELD: AtomicBool = AtomicBool::new(false);
     static OLD: AtomicIsize = AtomicIsize::new(0);
+    /// `WM_MOUSELEAVE`, which is kept with parts that nothing here needs.
+    const LEAVES: u32 = 0x2A3;
+    static PRESSED: AtomicU32 = AtomicU32::new(0);
+    static TURNED: AtomicU32 = AtomicU32::new(0);
 
     /// What Windows does while a window is dragged by its title: it handles the messages itself, and doesn't come back until it's let go.
     unsafe extern "system" fn dragged(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -641,6 +661,11 @@ mod tests {
                 AFTER.fetch_add(1, Relaxed);
             }
             ui.label("Saved");
+            let all = ui.ctx().content_rect();
+            ui.input(|i| {
+                PRESSED.fetch_add(u32::from(i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|at| all.contains(at))), Relaxed);
+                TURNED.fetch_add(u32::from(i.smooth_scroll_delta().y != 0.0 && i.pointer.latest_pos().is_some()), Relaxed);
+            });
         }
     }
 
@@ -668,9 +693,26 @@ mod tests {
                     ctx.request_repaint();
                     went.push(("it goes on once it's hidden", until(&|| AFTER.load(Relaxed) > 0)));
                 }
+                (LAID.store(false, Relaxed), SEEN.store(0, Relaxed));
                 CARD.store(true, Relaxed);
                 ctx.request_repaint();
                 went.push(("it comes to be dragged", until(&|| SEEN.load(Relaxed) > 0)));
+                // The pointer rests where the window comes up, and nobody has moved it since.
+                unsafe {
+                    let mut at = POINT { x: 0, y: 0 };
+                    GetCursorPos(&mut at);
+                    SetWindowPos(window() as HWND, HWND_TOPMOST, at.x - 60, at.y - 40, 120, 80, SWP_NOACTIVATE);
+                    sleep(Duration::from_millis(300));
+                    for (what, message, w) in [("a press counts", WM_LBUTTONDOWN, 1), ("the wheel counts", WM_MOUSEWHEEL, 120 << 16)] {
+                        PostMessageW(window() as HWND, LEAVES, 0, 0);
+                        sleep(Duration::from_millis(100));
+                        PostMessageW(window() as HWND, message, w, 0);
+                        let count = if w == 1 { &PRESSED } else { &TURNED };
+                        went.push((what, until(&|| count.load(Relaxed) > 0)));
+                        PostMessageW(window() as HWND, WM_LBUTTONUP, 0, 0);
+                        sleep(Duration::from_millis(100));
+                    }
+                }
                 // Under Wine a window that's just been shown or hidden may handle messages by itself for two seconds.
                 sleep(Duration::from_millis(2500));
                 unsafe {
@@ -692,6 +734,6 @@ mod tests {
         unsafe { ShowWindow(window() as HWND, SW_HIDE) };
         assert_eq!(over, Ok(()));
         let went = said.lock().unwrap();
-        assert!(went.len() == 9 && went.iter().all(|(_, well)| *well), "{went:?}");
+        assert!(went.len() == 11 && went.iter().all(|(_, well)| *well), "{went:?}");
     }
 }

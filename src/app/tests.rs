@@ -12,6 +12,10 @@ mod faults;
 mod films;
 mod hunt;
 mod links;
+mod monkey;
+
+/// Quit is pressed as well by someone who presses anything, and would end the tests themselves.
+pub static STAYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub struct Screen {
     pub ctx: egui::Context,
@@ -660,6 +664,30 @@ fn a_click_beside_the_popup_closes_that_and_nothing_else() {
     screen.until(|app| app.cover.is_some());
     beside(&mut screen);
     assert!(screen.app.cover.is_some(), "so does an area that's being chosen");
+}
+
+/// It sends many small bits of a notch, and each was a whole step.
+#[test]
+fn a_touchpad_turns_the_magnifier_no_faster_than_a_mouse() {
+    let mut screen = screen(|_| {});
+    screen.app.start(Job::Area, false);
+    screen.until(|app| app.cover.is_some());
+    screen.point(pos2(200.0, 200.0));
+    let turn = |screen: &mut Screen, notches: f32| {
+        screen.frame(vec![E::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, notches), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE }]);
+        screen.app.prefs.lens_dots
+    };
+    let first = screen.app.prefs.lens_dots;
+    assert_eq!(turn(&mut screen, 1.0), first - 2);
+    assert_eq!(turn(&mut screen, -1.0), first);
+    for _ in 0..9 {
+        assert_eq!(turn(&mut screen, 0.1), first);
+    }
+    assert_eq!(turn(&mut screen, 0.1), first - 2);
+    // Turning back starts again.
+    turn(&mut screen, 0.9);
+    assert_eq!(turn(&mut screen, -0.5), first - 2);
+    assert_eq!(turn(&mut screen, -0.5), first);
 }
 
 #[test]

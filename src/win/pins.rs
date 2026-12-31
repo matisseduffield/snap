@@ -22,12 +22,21 @@ struct Pin {
     scale: f32,
     solid: u32,
     small: bool,
+    /// What the wheel turned that isn't a whole notch yet: a touchpad sends many small bits.
+    turned: i32,
     /// When it began to come, or to go.
     since: u64,
     goes: bool,
 }
 
 impl Pin {
+    /// How many whole notches the wheel has turned with this bit.
+    fn turn(&mut self, bit: i32) -> i32 {
+        let whole;
+        (whole, self.turned) = gathered(self.turned, bit);
+        whole
+    }
+
     /// How much of it is there, from 0 to 1.
     fn there(&self) -> f32 {
         let gone = if self.look.still { 1.0 } else { (unsafe { GetTickCount64() }.saturating_sub(self.since) as f32 / FADE as f32).min(1.0) };
@@ -38,6 +47,12 @@ impl Pin {
     fn blend(&self) -> BLENDFUNCTION {
         BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (self.solid as f32 * 2.55 * self.there()).round() as u8, AlphaFormat: AC_SRC_ALPHA as u8 }
     }
+}
+
+/// The whole notches in what was kept and this bit more, and what's left. Turning back starts again.
+fn gathered(kept: i32, bit: i32) -> (i32, i32) {
+    let sum = bit + if kept.signum() == -bit.signum() { 0 } else { kept };
+    (sum / 120, sum % 120)
 }
 
 type New = (RgbaImage, (i32, i32), PinLook);
@@ -117,7 +132,7 @@ fn show(picture: RgbaImage, at: (i32, i32), look: PinLook, class: &[u16]) {
         let place = |at: i32, size: u32, from: i32, to: i32| at.min(to - size as i32).max(from);
         let x = place(at.0, picture.width(), info.rcMonitor.left, info.rcMonitor.right) - room;
         let y = place(at.1, picture.height(), info.rcMonitor.top, info.rcMonitor.bottom) - room;
-        let pin = Pin { picture, look, scale: 1.0, solid: look.solid.clamp(10, 100), small: false, since: GetTickCount64(), goes: false };
+        let pin = Pin { picture, look, scale: 1.0, solid: look.solid.clamp(10, 100), small: false, turned: 0, since: GetTickCount64(), goes: false };
         paint(window, &pin, Some((x, y)));
         PINS.with_borrow_mut(|pins| {
             pins.insert(window as isize, pin);
@@ -231,7 +246,12 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
             WM_LBUTTONDBLCLK | WM_NCLBUTTONDBLCLK => change(&|pin| pin.small = !pin.small),
             WM_MBUTTONUP => change(&|pin| (pin.scale, pin.small, pin.solid) = (1.0, false, pin.look.solid.clamp(10, 100))),
             WM_MOUSEWHEEL => {
-                let more = (w >> 16) as i16 > 0;
+                let bit = i32::from((w >> 16) as i16);
+                let notches = PINS.with_borrow_mut(|pins| pins.get_mut(&(window as isize)).map_or(0, |pin| pin.turn(bit)));
+                if notches == 0 {
+                    return 0;
+                }
+                let more = notches > 0;
                 let step = pins_step(window);
                 if w & 8 != 0 {
                     change(&|pin| pin.solid = if more { (pin.solid + 10).min(100) } else { pin.solid.saturating_sub(10).max(10) });
@@ -269,4 +289,22 @@ unsafe extern "system" fn heard(window: HWND, message: u32, w: WPARAM, l: LPARAM
 
 fn pins_step(window: HWND) -> f32 {
     PINS.with_borrow(|pins| pins.get(&(window as isize)).map_or(0.1, |pin| pin.look.step as f32 / 100.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::gathered;
+
+    #[test]
+    fn a_touchpad_turns_a_pin_no_faster_than_a_mouse() {
+        let through = |bits: &[i32]| bits.iter().fold((0, 0), |(all, kept), bit| {
+            let (whole, kept) = gathered(kept, *bit);
+            (all + whole, kept)
+        });
+        assert_eq!(through(&[120]), (1, 0));
+        assert_eq!(through(&[-240]), (-2, 0));
+        assert_eq!(through(&[7; 40]), (2, 40));
+        // Turning back starts again.
+        assert_eq!(through(&[100, -30, -90]), (-1, 0));
+    }
 }

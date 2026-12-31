@@ -832,16 +832,16 @@ impl App {
         });
         let whole = cover.grab.whole();
         let at = cover.pointer;
-        let wheel = notches(ctx);
-        if wheel != 0.0 {
+        let wheel = whole_notches(ctx);
+        if wheel != 0 {
             if cover.tool.is_area() || held.ctrl {
-                let dots = (self.prefs.lens_dots as f32 - wheel.signum() * 2.0).clamp(7.0, 45.0) as u32;
+                let dots = (self.prefs.lens_dots as i32 - wheel.signum() * 2).clamp(7, 45) as u32;
                 if dots != self.prefs.lens_dots {
                     self.prefs.lens_dots = dots;
                     self.keep_prefs();
                 }
             } else {
-                self.step_size(ctx, cover, wheel > 0.0);
+                self.step_size(ctx, cover, wheel > 0);
             }
         }
         // The two at the side of the mouse, as in ShareX: everything there is, or this screen.
