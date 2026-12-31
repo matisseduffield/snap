@@ -823,7 +823,7 @@ impl App {
             }
             if yes {
                 self.prefs.reset();
-                self.updates.turn(false);
+                self.updates.reset();
                 motion::settle(false);
                 self.hear();
                 self.say("As it came");
