@@ -292,32 +292,28 @@ impl App {
         let painter = ui.painter();
         // The Store brings new versions. Then there's no switch at the bottom, and the rest is a little lower.
         let store = notice::from_store();
-        let middle = pos2(room.center().x, (room.bottom() - 364.0).min(160.0) + if store { 30.0 } else { 0.0 });
-        mark(painter, middle, 88.0);
-        write_mid(painter, middle + vec2(0.0, 72.0), NAME, bold(22.0), 200.0, TEXT);
-        write_mid(painter, middle + vec2(0.0, 96.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
-        let now = self.now();
-        let week = self.shots.all.iter().filter(|shot| now.saturating_sub(shot.at) < 7 * 86_400).count();
-        let tiles = [
-            (Icon::Photos, self.shots.all.len().to_string(), "Shots"),
-            (Icon::Calendar, week.to_string(), "This week"),
-            if self.linked() { (Icon::Link, "Offline".to_owned(), "But for your links") } else { (Icon::Lock, "Offline".to_owned(), "Never uploads") },
-        ];
-        let top = middle.y + 130.0;
+        let (buttons, spot, less) = popup::links::places(notice::has_card(&self.updates));
+        let middle = pos2(room.center().x, (room.bottom() - 370.0).min(154.0) + if store { 30.0 } else { 0.0 } + less * 0.375);
+        mark(painter, middle, 72.0);
+        write_mid(painter, middle + vec2(0.0, 55.0), NAME, bold(22.0), 200.0, TEXT);
+        write_mid(painter, middle + vec2(0.0, 77.0), &format!("Version {VERSION}"), medium(13.0), 200.0, QUIET);
+        let mut pressed = popup::links::row(ui, middle + vec2(0.0, buttons), NAME, VERSION);
+        let top = middle.y + spot;
         const WIDE: f32 = 132.0;
         let left = room.center().x - (3.0 * WIDE + 20.0) / 2.0;
         if notice::has_card(&self.updates) {
             notice::card(ui, Rect::from_min_size(pos2(left, top), vec2(3.0 * WIDE + 20.0, 104.0)), &self.updates, NAME);
         } else {
-            for (at, (icon, number, words)) in tiles.into_iter().enumerate() {
-                let rect = Rect::from_min_size(pos2(left + at as f32 * (WIDE + 10.0), top), vec2(WIDE, 104.0));
-                card(painter, rect);
-                sign(painter, rect.min + vec2(27.0, 27.0), icon, 18.0, ICON);
-                write(painter, rect.min + vec2(14.0, 62.0), &number, bold(17.0), WIDE - 28.0, TEXT);
-                write(painter, rect.min + vec2(14.0, 83.0), words, medium(12.5), WIDE - 28.0, QUIET);
-            }
+            pressed = pressed.or(popup::links::news(ui, Rect::from_min_size(pos2(left, top), vec2(3.0 * WIDE + 20.0, popup::links::NEWS)), NAME, CHANGELOG));
         }
-        if !store && notice::switches(ui, Rect::from_min_size(pos2(left, top + 116.0), vec2(3.0 * WIDE + 20.0, notice::SWITCHES)), &self.updates, "While it’s closed") {
+        if !store && notice::switches(ui, Rect::from_min_size(pos2(left, top + 114.0 - less), vec2(3.0 * WIDE + 20.0, notice::SWITCHES)), &self.updates, "While it’s closed") {
+            self.sound(Sound::Tick);
+        }
+        if let Some(address) = pressed {
+            // A test presses them too.
+            if !cfg!(test) {
+                popup::platform::open_page(&address);
+            }
             self.sound(Sound::Tick);
         }
     }

@@ -1,0 +1,73 @@
+# What's new in Snap
+
+## 0.8.1 · 1 January 2027
+New About page, with links and what's new
+- Buttons to the website, the source code and an address to write to
+- A row that says what the newest version brought
+
+## 0.8.0 · 31 December 2026
+Choose how you want new versions
+- A card asks once: automatically, just tell me, or no. Nothing is looked for before you answer
+- With "Automatically", updates go in while Snap is closed, never over a game or a film
+- Looks right on Windows 10 too
+- Ready for the Microsoft Store
+
+## 0.7.0 · 31 December 2026
+Settings in small groups, side by side
+- Every option is in view, with nothing behind "Advanced options"
+- One quiet grey for all icons
+- Pick the corner for the small card on a drawing of the screen
+
+## 0.6.4 · 31 December 2026
+What you pixelate or blur is gone for good
+- Nobody can work it out again from the picture
+
+## 0.6.3 · 31 December 2026
+The magnifier, pen and pins no longer jump on a touchpad
+
+## 0.6.2 · 30 December 2026
+No shot is lost when the next one comes
+- With "Ask me", a shot you haven't answered yet stays
+- Quitting keeps a scrolling shot that's still running
+- Recordings begin a little sooner
+- Bug fixes and improvements
+
+## 0.6.1 · 30 December 2026
+Far less memory at rest
+- Quit is now only in the icon's right-click menu
+- Bug fixes and improvements
+
+## 0.6.0 · 29 December 2026
+Cut off the start or the end of a recording
+- Right on its card. What's cut off is gone from the file
+- The popup opens right above its icon
+- Emoji are in colour
+- Bug fixes and improvements
+
+## 0.5.4 · 29 December 2026
+Recordings are 3 to 4 times smaller, and look the same
+
+## 0.5.3 · 29 December 2026
+Smaller files for links, if you switch it on
+- A shot of a screen stays the same to the last dot
+- Bug fixes and improvements
+
+## 0.5.2 · 28 December 2026
+Bug fixes and improvements
+- Blurred parts stay blurred, whatever you draw over them
+- Areas are exact on a scaled screen
+
+## 0.5.0 · 28 December 2026
+Links to share, and news of new versions
+- Shots can go to a place you choose, and you get a link
+- Both are off until you switch them on
+
+## 0.3.0 · 28 December 2026
+Video, GIF, scrolling shots and cropping
+
+## 0.2.3 · 27 December 2026
+The first public version
+- Print Screen, then drag an area or click a window
+- Draw on it: arrows, boxes, text, numbers, blur and more
+- Copied, saved, both, or it asks
+- Read the text in a picture, or pick a colour off the screen

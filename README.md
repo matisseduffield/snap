@@ -18,6 +18,10 @@ Windows uses Print Screen too. Snap takes it only while it runs, and the keys ca
 
 Windows may warn the first time, because the program isn't signed: choose **More info**, then **Run anyway**.
 
+## What's new
+
+[Every version, newest first](CHANGELOG.md).
+
 ## Build it yourself
 
 With Rust 1.95 or newer: `cargo build --release`. More in the [notes](docs/notes.md).

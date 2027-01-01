@@ -49,6 +49,8 @@ use popup_page::square;
 use parts::*;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// What each version brought. The newest is on the About page.
+const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 const MARGIN: f32 = 8.0;
 pub const WINDOW: Vec2 = vec2(860.0, 580.0);
 /// How long the popup takes to be gone from the screen before that's shot.
