@@ -562,7 +562,7 @@ fn a_setting_is_found_by_other_words_and_changed_right_there() {
 fn every_setting_can_be_found_by_its_own_name() {
     let mut screen = screen(|_| {});
     screen.window(Section::After);
-    for words in ["Show a small card", "Corner of the card", "How solid pins are", "Wait before", "Hide Stash and Swap", "Fixed size", "Saved as", "Big ones become a JPG", "Pick a colour", "Take everything", "Sounds", "Reset settings"] {
+    for words in ["Show a small card", "Corner of the card", "How solid pins are", "Wait before a shot", "Cover Stash and Swap", "Fixed size", "Saved as", "Big ones become a JPG", "Pick a colour", "Take everything", "Sounds", "Reset settings"] {
         screen.write(words);
         screen.settle();
         assert!(screen.has(words), "{words}: {:?}", screen.words());

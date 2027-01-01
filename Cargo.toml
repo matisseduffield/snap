@@ -3,7 +3,7 @@ members = [".", "popup", "renew"]
 
 [package]
 name = "snap"
-version = "0.8.1"
+version = "0.8.2"
 edition = "2024"
 description = "Takes screenshots, and what happens after"
 license = "MIT"

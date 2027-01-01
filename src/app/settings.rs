@@ -33,8 +33,8 @@ fn also(words: &str) -> &'static str {
         "Wheel makes a pin bigger by" => "mouse scroll zoom resize",
         "Take it when I let go" => "quick capture enter confirm fast",
         "Pick a window by pointing at it" => "detect snap hover",
-        "Wait before" => "delay timer countdown seconds",
-        "Hide Stash and Swap" => "private password secret black",
+        "Wait before a shot" => "delay timer countdown seconds",
+        "Cover Stash and Swap" => "private password secret black",
         "Magnifying glass" | "Square magnifying glass" | "Dots in the glass" => "magnifier zoom loupe lens pixels",
         "Lines across the screen" => "crosshair cross guide",
         "Position and size" => "info coordinates pixels width height label",
@@ -45,8 +45,8 @@ fn also(words: &str) -> &'static str {
         "Short help at the bottom" => "hints tips keys",
         "Stay on one screen" => "monitor display multi",
         "Fixed size" => "resolution exact pixels 1920 x 1080 1280 x 720 1080 x 1080",
-        "Steps count in" => "numbers letters",
-        "Colours and sizes of the tools" => "reset draw style default",
+        "Number steps with" => "numbers letters",
+        "Tool colours and sizes" => "reset draw style default",
         "Where links are made" => "upload share online imgur imgbb catbox cloudflare s3 storage key account custom sharex sxcu",
         "Make a link for each shot" => "upload share online automatically url",
         "Copy the link, not the picture" => "url clipboard upload share",
@@ -424,11 +424,11 @@ impl App {
         stack.right("How it’s taken", |rows| {
             rows.switch(Icon::Zap, "Take it when I let go", &mut self.prefs.quick);
             rows.switch(Icon::Window, "Pick a window by pointing at it", &mut self.prefs.windows);
-            rows.choose(Icon::Timer, "Wait before", &[(0, "Off"), (1, "1 s"), (3, "3 s"), (5, "5 s"), (10, "10 s")], &mut self.prefs.delay);
+            rows.choose(Icon::Timer, "Wait before a shot", &[(0, "Off"), (1, "1 s"), (3, "3 s"), (5, "5 s"), (10, "10 s")], &mut self.prefs.delay);
         });
         stack.right("What’s on it", |rows| {
             rows.switch(Icon::Pointer, "Pointer in the shot", &mut self.prefs.pointer);
-            rows.switch(Icon::Hidden, "Hide Stash and Swap", &mut self.prefs.hide_secrets);
+            rows.switch(Icon::Hidden, "Cover Stash and Swap", &mut self.prefs.hide_secrets);
         });
         stack.right("The bar", |rows| {
             rows.switch(Icon::Card, "Bar at the top", &mut self.prefs.bar);
@@ -438,8 +438,8 @@ impl App {
             if rows.choose(Icon::Info, "Short help at the bottom", &[(0, "Off"), (1, "First few shots"), (2, "Always")], &mut help) {
                 self.prefs.help = [0, HELP_FIRST, HELP_ALWAYS][usize::from(help)];
             }
-            rows.choose(Icon::Step, "Steps count in", &[(false, "1, 2, 3"), (true, "A, B, C")], &mut self.prefs.letter_steps);
-            if rows.button(Icon::Palette, "Colours and sizes of the tools", "Start over") {
+            rows.choose(Icon::Step, "Number steps with", &[(false, "1, 2, 3"), (true, "A, B, C")], &mut self.prefs.letter_steps);
+            if rows.button(Icon::Palette, "Tool colours and sizes", "Reset") {
                 self.prefs.styles.clear();
                 self.say("As they came");
             }

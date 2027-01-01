@@ -1,5 +1,9 @@
 # What's new in Snap
 
+## 0.8.2 · 1 January 2027
+Clearer words in the settings
+- Plainer names for covering Stash and Swap, waiting and numbered steps
+
 ## 0.8.1 · 1 January 2027
 New About page, with links and what's new
 - Buttons to the website, the source code and an address to write to
