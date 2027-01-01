@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, Id, Key, Painter, PointerButton, Pos2, Rect, S
 use image::RgbaImage;
 use popup::{
     look::{self, BLUE, QUIET, ROOM, TEXT, WIDTH, bold, medium, white},
+    menu::{self, Choice},
     motion, notice, paint,
     platform::{self, Event, Window},
     sound::Sound,
@@ -907,6 +908,12 @@ impl App {
 
     fn take_events(&mut self) {
         while let Ok(event) = self.events.try_recv() {
+            // The wheel leads to the settings as the menu does, without showing that.
+            let wheel = event == Event::Middle;
+            if wheel && self.panel.is_some() {
+                continue;
+            }
+            let event = if wheel { Event::Opened { menu: true } } else { event };
             match event {
                 Event::Opened { menu } => {
                     motion::settle(self.prefs.still);
@@ -958,10 +965,12 @@ impl App {
                     self.next_card();
                 }
                 Event::Beside if self.open && self.panel.is_none() && self.cover.is_none() && self.card.is_none() => self.close(),
-                Event::Middle => self.start(Job::Area, false),
                 // Windows drops a hook that answered too late once, and right after waking up everything is late.
                 Event::Back if self.asking.is_none() => self.hear(),
-                Event::Shown | Event::Beside | Event::Due | Event::Locked | Event::Back => {}
+                Event::Shown | Event::Beside | Event::Middle | Event::Due | Event::Locked | Event::Back => {}
+            }
+            if wheel {
+                self.open_window(window::Section::Capture);
             }
         }
         self.take_news();
@@ -1087,7 +1096,7 @@ impl App {
         }
         let whole = self.whole();
         let extra = self.extra();
-        let all = Rect::from_min_size(Pos2::ZERO, whole + vec2(0.0, extra)).shrink(ROOM);
+        let all = Rect::from_min_size(pos2(menu::across(&ctx, whole.x), 0.0), whole + vec2(0.0, extra)).shrink(ROOM);
         let sheet = notice::beside(&ctx, all, extra);
         let asks = notice::card_at(&ctx, all);
         let (focused, escape, beside) = ctx.input(|i| {

@@ -234,7 +234,7 @@ fn a_right_click_on_the_icon_while_the_settings_are_open_brings_the_menu() {
     let mut screen = screen(|_| {});
     screen.app.open_window(window::Section::General);
     screen.settle();
-    assert!(screen.app.panel.is_some() && !screen.has("Quit Snap"));
+    assert!(screen.app.panel.is_some() && !screen.has("Quit"));
     screen.open(true);
-    assert!(screen.app.panel.is_none() && screen.has("Quit Snap"));
+    assert!(screen.app.panel.is_none() && screen.has("Quit"));
 }
