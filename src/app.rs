@@ -281,6 +281,16 @@ impl App {
             let _ = tell.send(event);
             waker.request_repaint();
         });
+        #[cfg(target_os = "linux")]
+        {
+            let (tell, waker) = (app.tell.clone(), cc.egui_ctx.clone());
+            platform::when_told(move |word| {
+                if let Some((_, job)) = snap::keys::WORDS.iter().find(|(one, _)| *one == word) {
+                    let _ = tell.send(News::Key(*job));
+                    waker.request_repaint();
+                }
+            });
+        }
         let (tell, waker) = (app.tell.clone(), cc.egui_ctx.clone());
         popup::ending::before_leaving(move || {
             // There's nothing to finish once a new version takes over.
@@ -1310,7 +1320,7 @@ impl App {
 
     fn flip_along(&mut self) {
         if let Err(why) = self.machine.start_along(!self.along) {
-            self.say_bad(if popup::store::from_store() { &why } else { "Windows refused that" });
+            self.say_bad(if popup::store::from_store() { &why } else { popup::here("Windows refused that", "That didn’t work") });
         }
         self.along = self.machine.starts_along();
     }

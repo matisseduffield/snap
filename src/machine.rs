@@ -179,14 +179,14 @@ pub fn find() -> Arc<dyn Machine> {
     if std::env::var_os("SNAP_MADE_UP").is_some() { Arc::new(MadeUp::default()) } else { Arc::new(crate::win::Pc::default()) }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn find() -> Arc<dyn Machine> {
-    Arc::new(MadeUp::default())
+    if std::env::var_os("SNAP_MADE_UP").is_some() || !popup::platform::is_real() { Arc::new(MadeUp::default()) } else { Arc::new(crate::linux::Pc::default()) }
 }
 
 /// `SNAP_MADE_UP=1` gives the app its own name for this, so it's never mistaken for the real one.
 pub fn known_as() -> &'static str {
-    if cfg!(windows) && std::env::var_os("SNAP_MADE_UP").is_some() { "SnapMadeUp" } else { crate::NAME }
+    if std::env::var_os("SNAP_MADE_UP").is_some() { "SnapMadeUp" } else { crate::NAME }
 }
 
 #[derive(Clone, Debug, PartialEq)]

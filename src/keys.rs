@@ -34,6 +34,12 @@ impl Job {
     }
 }
 
+/// What they're called on the command line, so that a desktop can put them on keys of its own: `snap area`.
+pub const WORDS: [(&str, Job); 11] = [
+    ("area", Job::Area), ("window", Job::Window), ("screen", Job::Screen), ("all", Job::Everything), ("again", Job::Again), ("video", Job::Film),
+    ("gif", Job::Gif), ("scroll", Job::Scroll), ("text", Job::Words), ("colour", Job::Colour), ("unpin", Job::Unpin),
+];
+
 /// A key by Windows' own number, and what's held down with it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,7 +55,7 @@ impl Combo {
 
     /// The caps to draw, one for each key.
     pub fn caps(self) -> Vec<String> {
-        let held = [(self.ctrl, "Ctrl"), (self.shift, "Shift"), (self.alt, "Alt"), (self.win, "Win")];
+        let held = [(self.ctrl, "Ctrl"), (self.shift, "Shift"), (self.alt, "Alt"), (self.win, popup::here("Win", "Super"))];
         held.into_iter().filter(|(on, _)| *on).map(|(_, name)| name.to_owned()).chain([name(self.key)]).collect()
     }
 

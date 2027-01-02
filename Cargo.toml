@@ -32,9 +32,15 @@ windows = { version = "0.62", features = [
   "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_Common",
 ] }
 
-# Only so that the tests can run where there's no Windows.
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["x11"] }
+libc = "0.2"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wl-clipboard-rs = { version = "0.9", default-features = false }
+x11rb = { version = "0.13", features = ["randr", "shape", "shm", "xfixes", "xtest"] }
 
 # Only so that the tests can look at the finished file with someone else's eyes.
 [dev-dependencies]

@@ -23,7 +23,7 @@ impl Wish {
             Self::Save => (Icon::Save, LEAF, "Save"),
             Self::Play => (Icon::Play, BLUE, "Play"),
             Self::Cut => (Icon::Scissors, AMBER, "Cut"),
-            Self::Bin => (Icon::Trash, RED, "To the Recycle Bin"),
+            Self::Bin => (Icon::Trash, RED, popup::here("To the Recycle Bin", "To the trash")),
             Self::Link => (Icon::Link, TEAL, "Copy a link"),
         }
     }

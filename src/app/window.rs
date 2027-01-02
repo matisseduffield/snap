@@ -248,7 +248,7 @@ impl App {
                 }
                 back -= 25.0;
             } else {
-                if place(11.0, Icon::Trash, "To the Recycle Bin") {
+                if place(11.0, Icon::Trash, popup::here("To the Recycle Bin", "To the trash")) {
                     self.throw(&shot.file);
                 }
                 if place(36.0, Icon::Folder, "Show in folder") {

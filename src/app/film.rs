@@ -48,6 +48,8 @@ pub struct Film {
     hears: [bool; 2],
     sure: Option<Instant>,
     size: Vec2,
+    /// Whether its bar is out of the way for now.
+    out: bool,
     frames: u32,
 }
 
@@ -83,7 +85,7 @@ impl App {
         self.films += 1;
         let (which, app) = (self.films, grab.app_at(area));
         let screen = there(grab.screen((area.left + area.right) / 2, area.bottom - 1));
-        self.film = Some(Film { job, which, area: there(area), screen, app, game: grab.game, stage, paused: false, ears, hears: ears, sure: None, size: Vec2::ZERO, frames: 0 });
+        self.film = Some(Film { job, which, area: there(area), screen, app, game: grab.game, stage, paused: false, ears, hears: ears, sure: None, size: Vec2::ZERO, out: false, frames: 0 });
         self.draw_edge();
         motion::settle(self.prefs.still);
         motion::begin(&self.ctx, opening());
@@ -414,8 +416,12 @@ impl App {
         let pixels = (whole * scale).round();
         let (x, y) = Self::film_place(&film, size, scale);
         let room = (ROOM * scale).round() as i32;
-        let again = size != film.size;
-        film.size = size;
+        // Nothing keeps a window out of a recording on Linux, so the bar goes while it would be on it. The icon and the key end it too.
+        let bar = Box2::new(x, y, x + (size.x * scale) as i32, y + (size.y * scale) as i32);
+        let out = popup::here("", "out") == "out" && matches!(film.stage, Stage::Starts | Stage::Rolls(_)) && !bar.meet(film.area).is_empty();
+        let (x, y) = if out { (-9_000, -9_000) } else { (x, y) };
+        let again = size != film.size || out != film.out;
+        (film.size, film.out) = (size, out);
         self.window.rest_at((x - room, y - room), (pixels.x as i32, pixels.y as i32), again);
         film.frames += 1;
         match film.frames {
@@ -569,7 +575,7 @@ impl App {
                 self.forget(|shot| shot.file == file);
                 let _ = self.shots.keep();
                 self.sound(Sound::Gone);
-                self.say(if online { "In the Recycle Bin, but its link still works" } else { "In the Recycle Bin" });
+                self.say(if online { popup::here("In the Recycle Bin, but its link still works", "In the trash, but its link still works") } else { popup::here("In the Recycle Bin", "In the trash") });
             }
             Err(why) => self.say_bad(why),
         }

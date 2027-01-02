@@ -12,6 +12,16 @@ fn main() {
         platform::quit_other();
         return;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(word) = std::env::args().nth(1).filter(|word| !word.starts_with('-')) {
+        if !snap::keys::WORDS.iter().any(|(one, _)| *one == word) {
+            eprintln!("Snap knows: {}", snap::keys::WORDS.map(|(one, _)| one).join(", "));
+            std::process::exit(2);
+        }
+        if platform::tell_word(&word) {
+            return;
+        }
+    }
     let quietly = std::env::args().any(|arg| arg == "--minimized") || popup::store::came_along();
     if !platform::first_instance(quietly) {
         return;

@@ -59,7 +59,7 @@ fn also(words: &str) -> &'static str {
         "Quality of a JPG" => "compression jpeg size",
         "Big ones become a JPG" => "file size limit jpeg megabytes over",
         "Size of the picture" => "scale smaller resize",
-        "Start with Windows" => "startup boot sign in automatically",
+        "Start with Windows" | "Start when I sign in" => "startup boot sign in automatically",
         "What the PC plays" => "sound audio system speakers desktop",
         "Microphone" => "voice talk audio input",
         "Frames a second" => "fps rate smooth video recording",
@@ -722,7 +722,9 @@ impl App {
                     self.aside(move |machine| News::Pressed(job, which, machine.next_key()));
                 }
             }
-            if rows.switch(Icon::Keys, "Snap comes first if another app has a key", &mut self.prefs.before_others) {
+            // Nobody can come first on Linux: a key belongs to whoever asked for it first.
+            let first = popup::here("Snap comes first if another app has a key", "");
+            if !first.is_empty() && rows.switch(Icon::Keys, first, &mut self.prefs.before_others) {
                 self.hear();
             }
         });
@@ -754,7 +756,7 @@ impl App {
         }
         stack.left("Snap itself", |rows| {
             let mut along = self.along;
-            if rows.switch(Icon::Windows, "Start with Windows", &mut along) {
+            if rows.switch(if cfg!(windows) { Icon::Windows } else { Icon::Power }, popup::here("Start with Windows", "Start when I sign in"), &mut along) {
                 self.flip_along();
             }
             rows.switch(Icon::Copy, "Copies also go to Clips", &mut self.prefs.to_clips);
