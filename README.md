@@ -2,7 +2,7 @@
 
 <div align="center">
 
-[<img src="docs/get-windows.webp" width="276" alt="Download for Windows 10 and 11">](https://github.com/matisseduffield/snap/releases/latest/download/Snap.exe)[<img src="docs/get-linux.webp" width="276" alt="Get it for Linux. New">](https://github.com/matisseduffield/snap/releases/tag/linux-v0.10.0)
+[<img src="docs/get-windows.webp" width="276" alt="Download for Windows 10 and 11">](https://github.com/matisseduffield/snap/releases/latest/download/Snap.exe)[<img src="docs/get-linux.webp" width="276" alt="Get it for Linux. New">](https://github.com/matisseduffield/snap/releases/tag/linux-v0.10.1)
 
 </div>
 
@@ -27,10 +27,10 @@ Press **Print Screen**, then drag an area or click a window. What happens next i
 | | File | Works on |
 |---|---|---|
 | **Windows** | [Snap.exe](https://github.com/matisseduffield/snap/releases/latest/download/Snap.exe) | Windows 10 and 11. One file, nothing to install |
-| **Linux** | [Snap-0.10.0.deb](https://github.com/matisseduffield/snap/releases/download/linux-v0.10.0/Snap-0.10.0.deb) | Ubuntu 22.04, Mint 21, Debian 12 and newer, on a 64-bit PC |
-| | [Snap-0.10.0-linux.tar.gz](https://github.com/matisseduffield/snap/releases/download/linux-v0.10.0/Snap-0.10.0-linux.tar.gz) | Other Linux, 64-bit. Unpack it and start `snap` |
+| **Linux** | [Snap-0.10.1.deb](https://github.com/matisseduffield/snap/releases/download/linux-v0.10.1/Snap-0.10.1.deb) | Ubuntu 22.04, Mint 21, Debian 12 and newer, on a 64-bit PC |
+| | [Snap-0.10.1-linux.tar.gz](https://github.com/matisseduffield/snap/releases/download/linux-v0.10.1/Snap-0.10.1-linux.tar.gz) | Other Linux, 64-bit. Unpack it and start `snap` |
 
-**Linux is new.** It was tried on virtual desktops, but not on a real Linux PC yet. On Wayland it takes shots, but recordings and scrolling shots need X11. [More about it](https://github.com/matisseduffield/snap/releases/tag/linux-v0.10.0)
+**Linux is new.** It was tried on virtual desktops, but not on a real Linux PC yet. On Wayland it takes shots, but recordings and scrolling shots need X11. [More about it](https://github.com/matisseduffield/snap/releases/tag/linux-v0.10.1)
 
 On Windows, [Kit](https://github.com/matisseduffield/kit) gets all the apps in one go and keeps them new.
 
