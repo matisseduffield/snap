@@ -1,5 +1,11 @@
 # What's new in Snap
 
+## 0.9.0 · 2 January 2027
+Pull the popup bigger
+- Drag any edge of the popup to make it bigger. Two clicks on the edge bring it back
+- More room shows more of your last shots
+- It keeps its size, and nothing changes until you pull it
+
 ## 0.8.3 · 1 January 2027
 A smaller right-click menu
 - The icon's menu has Settings and Quit. Everything else is in the app itself

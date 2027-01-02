@@ -1,6 +1,7 @@
 //! The popup: the ways to take a shot or record, the last few, and where they go. And its menu.
 
 use super::*;
+use popup::pull::Limits;
 use card::Wish;
 use snap::prefs::Way;
 
@@ -10,8 +11,16 @@ const TILE: f32 = 76.0;
 const SHOTS: f32 = 66.0;
 const FOOT: f32 = 38.0;
 const GAP: f32 = 8.0;
-/// How many of the last shots it shows.
-pub(super) const LAST: usize = 3;
+/// How many of the last shots it shows by itself.
+const LAST: usize = 3;
+/// How wide one is at least in a popup that's pulled wider, how high one gets, and how many lines of them there can be.
+const SHOT_WIDE: f32 = 88.0;
+const SHOTS_TALL: f32 = 116.0;
+const LINES: usize = 5;
+pub(super) const WIDEST: f32 = 600.0;
+
+/// How high the first page is by itself.
+const ITSELF: f32 = HEAD + 2.0 * (TILE + GAP) + SHOTS + GAP + FOOT + 2.0 * MARGIN;
 
 const MENU: [Choice; 2] = [Choice::Settings, Choice::Quit];
 
@@ -39,14 +48,44 @@ pub(super) fn job_look(job: Job) -> (Icon, Color32) {
     }
 }
 
+/// How many of the last shots the popup shows at the most, the way it's pulled.
+pub(super) fn in_popup() -> usize {
+    beside(pull::across()) * if pull::is_high() { LINES } else { 1 }
+}
+
+/// How many shots are beside each other.
+fn across() -> usize {
+    beside(pull::wide())
+}
+
+fn beside(wide: f32) -> usize {
+    (((wide - 2.0 * MARGIN + GAP) / (SHOT_WIDE + GAP)) as usize).max(LAST)
+}
+
 impl App {
+    /// Whether what's there now goes by the size someone pulled the popup to.
+    pub(super) fn is_pulled(&self) -> bool {
+        self.page == Page::Main && self.panel.is_none() && self.cover.is_none() && self.card.is_none()
+    }
+
+    pub(super) fn limits(&self) -> Option<Limits> {
+        (self.is_pulled() && self.open).then(|| Limits { least: vec2(WIDTH, ITSELF), most: vec2(WIDEST, self.most()) })
+    }
+
+    /// As high as there's something to see in it: more of the last shots, or a closer look at them.
+    fn most(&self) -> f32 {
+        let many = self.shots.all.iter().filter(|shot| !shot.gone).count();
+        let lines = many.div_ceil(across()).clamp(1, LINES) as f32;
+        ITSELF - SHOTS + (lines * (SHOTS + GAP) - GAP).max(SHOTS_TALL)
+    }
+
     pub(super) fn whole(&self) -> Vec2 {
         let inside = match self.page {
             Page::Menu => return menu::size(&MENU, &self.updates) + Vec2::splat(2.0 * ROOM),
             Page::News => notice::PAGE - 2.0 * MARGIN,
-            Page::Main => HEAD + 2.0 * (TILE + GAP) + SHOTS + GAP + FOOT,
+            Page::Main => pull::high(ITSELF, self.most()) - 2.0 * MARGIN,
         };
-        vec2(WIDTH, inside + 2.0 * MARGIN) + Vec2::splat(2.0 * ROOM)
+        vec2(pull::wide(), inside + 2.0 * MARGIN) + Vec2::splat(2.0 * ROOM)
     }
 
     pub(super) fn main(&mut self, ui: &mut egui::Ui, sheet: Rect) {
@@ -70,11 +109,16 @@ impl App {
                 return self.start(job, true);
             }
         }
-        let row = Rect::from_min_size(area.min + vec2(0.0, 2.0 * (TILE + GAP)), vec2(area.width(), SHOTS));
-        let last: Vec<Shot> = self.shots.all.iter().filter(|shot| !shot.gone).take(LAST).cloned().collect();
-        let wide = (row.width() - (LAST - 1) as f32 * GAP) / LAST as f32;
-        for at in 0..LAST {
-            let rect = Rect::from_min_size(row.min + vec2(at as f32 * (wide + GAP), 0.0), vec2(wide, SHOTS));
+        let all = Rect::from_min_max(area.min + vec2(0.0, 2.0 * (TILE + GAP)), area.max - vec2(0.0, FOOT + GAP));
+        let across = across();
+        let lines = (((all.height() + GAP + 0.5) / (SHOTS + GAP)) as usize).max(1);
+        let last: Vec<Shot> = self.shots.all.iter().filter(|shot| !shot.gone).take(across * lines).cloned().collect();
+        // No empty line below the others.
+        let lines = lines.min(last.len().div_ceil(across)).max(1);
+        let wide = (all.width() - (across - 1) as f32 * GAP) / across as f32;
+        let high = (all.height() + GAP) / lines as f32 - GAP;
+        for at in 0..across * lines {
+            let rect = Rect::from_min_size(all.min + vec2((at % across) as f32 * (wide + GAP), (at / across) as f32 * (high + GAP)), vec2(wide, high));
             let Some(shot) = last.get(at) else {
                 // Room for what's still to come.
                 ui.painter().rect_filled(rect, round(10.0), CARD);

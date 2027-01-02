@@ -18,6 +18,7 @@ mod taskbar;
 mod watch;
 #[cfg(windows)]
 pub mod platform;
+pub mod pull;
 #[cfg(windows)]
 mod clip;
 #[cfg(windows)]
