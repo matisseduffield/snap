@@ -34,7 +34,7 @@ fn a_video_is_recorded_from_the_key_to_the_card() {
     assert!(did.contains(&Did::CopiedFile(shot.file.clone())) && did.contains(&Did::Edged(Some(wanted.area))) );
     assert!(shot.file.exists() && shot.long == 7 && shot.app == "Browser" && shot.file.extension().unwrap() == "mp4");
     assert!(image::open(shot.still.as_ref().unwrap()).unwrap().width() > 100);
-    assert!(screen.has("Copied, Saved") && screen.has("0:07  ·  1 KB"), "{:?}", screen.words());
+    assert!(screen.has("Copied, saved") && screen.has("0:07  ·  1 KB"), "{:?}", screen.words());
     assert_eq!(did.iter().rfind(|did| matches!(did, Did::Edged(_))), Some(&Did::Edged(None)));
 }
 
@@ -285,7 +285,7 @@ fn second(screen: &Screen, at: f64) -> Pos2 {
 fn a_recording_is_cut_and_the_whole_one_goes_to_the_bin() {
     for job in [Job::Film, Job::Gif] {
         let (mut screen, shot) = cutting(job, |_| {});
-        assert!(screen.has("Cancel") && screen.has("Keep this part") && screen.has("0:07") && !screen.has("Copied, Saved"), "{:?}", screen.words());
+        assert!(screen.has("Cancel") && screen.has("Keep this part") && screen.has("0:07") && !screen.has("Copied, saved"), "{:?}", screen.words());
         // As long as nothing's left out there's nothing to do.
         screen.press("Keep this part");
         assert!(screen.app.cutting.is_none() && part(&screen) == Some([0.0, 7.0]));
@@ -306,7 +306,7 @@ fn a_recording_is_cut_and_the_whole_one_goes_to_the_bin() {
         // It takes the place of the whole one on the clipboard as well, and the card is an ordinary one again.
         let did = screen.pc.take();
         assert!(did.contains(&Did::CopiedFile(new.file.clone())) && did.contains(&Did::Binned(shot.file.clone())));
-        assert!(screen.has("Copied, Saved") && part(&screen).is_none() && screen.app.card.as_ref().unwrap().taken.saved == Some(new.file));
+        assert!(screen.has("Copied, saved") && part(&screen).is_none() && screen.app.card.as_ref().unwrap().taken.saved == Some(new.file));
         assert_eq!(std::fs::read_dir(shot.file.parent().unwrap()).unwrap().count(), 1, "nothing else is left lying about");
     }
 }
@@ -331,7 +331,7 @@ fn the_ends_never_pass_each_other_and_cancel_leaves_everything_as_it_was() {
     screen.wait(30.0);
     assert!(part(&screen).is_some());
     screen.press("Cancel");
-    assert!(part(&screen).is_none() && screen.has("Copied, Saved") && screen.app.shots.all == [shot.clone()] && shot.file.exists());
+    assert!(part(&screen).is_none() && screen.has("Copied, saved") && screen.app.shots.all == [shot.clone()] && shot.file.exists());
     // Escape goes back one step at a time.
     let size = screen.size();
     screen.click(pos2(ROOM + 42.0, size.y - ROOM - 22.0));

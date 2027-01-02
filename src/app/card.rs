@@ -95,6 +95,18 @@ impl Card {
         self.asks
     }
 
+    /// This is what's on the clipboard now, and nothing else any more. None if it's something that somebody copied elsewhere.
+    pub(super) fn copied(&mut self, words: Option<&'static str>) {
+        self.done.retain(|done| !done.to_lowercase().contains("copied") && *done != "Link ready");
+        self.done.push(words.unwrap_or("Link ready"));
+    }
+
+    /// As one sentence.
+    fn did(&self) -> String {
+        let all = self.done.join(", ");
+        all.chars().take(1).chain(all.to_lowercase().chars().skip(1)).collect()
+    }
+
     /// Without the room for its shadow.
     fn size(&self, big: bool) -> Vec2 {
         let wide = if big { 384.0 } else { 288.0 };
@@ -280,7 +292,7 @@ impl App {
         }
         if card.linking || !card.done.is_empty() {
             let part = card.sent.load(Relaxed);
-            let words = if card.linking && (1..100).contains(&part) { format!("Sending {part}%") } else if card.linking { "Making a link".into() } else { card.done.join(", ") };
+            let words = if card.linking && (1..100).contains(&part) { format!("Sending {part}%") } else if card.linking { "Making a link".into() } else { card.did() };
             let galley = painter.layout_no_wrap(words, bold(12.0), Color32::WHITE);
             let chip = Rect::from_min_size(frame.left_bottom() + vec2(8.0, -32.0), galley.size() + vec2(33.0, 9.0));
             painter.rect_filled(chip, round(12.0), Color32::from_black_alpha(178));
@@ -307,15 +319,32 @@ impl App {
             if self.linked() {
                 all.insert(2, Wish::Link);
             }
+            // Once there's a link, its button says what it does, and the others move aside for it.
+            let grown = motion::turn(ctx, Id::unique("card has a link"), !card.linking && self.link_of(&card.taken).is_some(), motion::QUICK);
             let wide = frame.width() / all.len() as f32;
-            for (at, which) in all.iter().copied().enumerate() {
+            let words_wide = layout(painter, "Copy link", bold(12.5), f32::INFINITY, TEXT).size().x;
+            let pill = egui::lerp(wide..=words_wide + 44.0, grown);
+            let others = if grown > 0.0 { (frame.width() - pill) / (all.len() - 1) as f32 } else { wide };
+            let mut left = frame.left();
+            for which in all {
                 let (mut icon, _, mut words) = which.look();
                 if which == Wish::Save && card.taken.saved.is_some() {
                     (icon, words) = (Icon::Folder, "Show in folder");
                 }
-                let rect = Rect::from_min_max(pos2(frame.left() + at as f32 * wide, frame.bottom() + 4.0), pos2(frame.left() + (at + 1) as f32 * wide, sheet.bottom() - 4.0));
+                let wide = if which == Wish::Link { pill } else { others };
+                let rect = Rect::from_min_max(pos2(left, frame.bottom() + 4.0), pos2(left + wide, sheet.bottom() - 4.0));
+                left += wide;
+                if which == Wish::Link && grown > 0.0 {
+                    words = "Copy link";
+                }
                 let answer = press(ui, rect, Id::unique(("card", which)), words);
                 let lit = near(ctx, &answer);
+                if which == Wish::Link && grown > 0.0 {
+                    if link_pill(ui, rect, &answer, lit, grown, words_wide) {
+                        wish = Some(which);
+                    }
+                    continue;
+                }
                 glow(painter, rect.shrink2(vec2(4.0, 1.0)), 9.0, 24, lit);
                 draw(painter, rect.center(), icon, 17.0, 1.5, QUIET.lerp_to_gamma(TEXT, lit));
                 if answer.clicked() {
@@ -332,4 +361,18 @@ impl App {
         self.come_back();
         self.next_card();
     }
+}
+
+/// The link's button once it has words. It grows out of the small drawing that was there.
+fn link_pill(ui: &egui::Ui, rect: Rect, answer: &egui::Response, lit: f32, grown: f32, words_wide: f32) -> bool {
+    let painter = ui.painter();
+    let whole = Rect::from_center_size(rect.center(), vec2(words_wide + 38.0, 28.0));
+    let pill = Rect::from_center_size(rect.center(), vec2(egui::lerp(28.0..=whole.width(), grown), 28.0));
+    painter.rect_filled(pill, round(14.0), BLUE.lerp_to_gamma(Color32::WHITE, 0.12 * lit).gamma_multiply(grown));
+    focused(painter, pill.expand(2.0), 16.0, answer);
+    let ink = QUIET.lerp_to_gamma(Color32::WHITE, grown);
+    draw(painter, pos2(egui::lerp(rect.center().x..=whole.left() + 17.0, grown), rect.center().y), Icon::Link, egui::lerp(17.0..=14.0, grown), egui::lerp(1.5..=1.8, grown), ink);
+    let words = layout(painter, "Copy link", bold(12.5), f32::INFINITY, ink.gamma_multiply(((grown - 0.5) * 2.0).clamp(0.0, 1.0)));
+    painter.galley(pos2(whole.left() + 28.0, whole.center().y - words.size().y / 2.0), words, ink);
+    answer.clicked()
 }

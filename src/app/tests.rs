@@ -240,7 +240,7 @@ fn an_area_is_copied_and_saved_the_moment_it_is_let_go() {
     screen.until(|app| app.card.is_some());
     assert!(screen.app.cover.is_none() && screen.pc.take().contains(&Did::Copied(301, 181)));
     assert_eq!(screen.saved().dimensions(), (301, 181));
-    assert!(screen.has("Copied, Saved"), "{:?}", screen.words());
+    assert!(screen.has("Copied, saved"), "{:?}", screen.words());
 }
 
 #[test]

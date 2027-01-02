@@ -1,5 +1,11 @@
 # What's new in Snap
 
+## 0.10.0 · 2 January 2027
+Picture and link are copied together
+- Once a shot has its link, both are copied: text boxes get the link, picture programs the picture
+- The card has a Copy link button for only the link, as some chats would rather have the picture
+- If you copy something else while the link is being made, that stays
+
 ## 0.9.0 · 2 January 2027
 Pull the popup bigger
 - Drag any edge of the popup to make it bigger. Two clicks on the edge bring it back

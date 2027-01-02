@@ -61,18 +61,30 @@ fn with_a_key_nothing_is_sent_until_it_is_asked_for() {
     assert!(posted(&screen.pc.take()).is_empty());
     press_link(&mut screen);
     screen.until(|app| app.shots.all[0].good_link(1_798_403_730).is_some());
+    until_ready(&mut screen);
     let did = screen.pc.take();
     assert_eq!(posted(&did), [format!("https://api.imgbb.com/1/upload?key={KEY}&expiration=2592000")]);
-    assert!(did.contains(&Did::Words("https://i.example/lighthouse.png".into())) && screen.has("Saved, Link copied"), "{:?}", screen.words());
-    // The second time it's only copied.
+    assert!(did.contains(&both()) && !did.iter().any(|did| matches!(did, Did::Words(_))));
+    assert!(screen.has("Saved, picture and link copied") && screen.has("Copy link"), "{:?}", screen.words());
+    // The second time it's only the link, for programs that would rather have the picture.
     press_link(&mut screen);
     screen.until(|app| app.toast.is_some());
     let did = screen.pc.take();
     assert!(posted(&did).is_empty() && did.contains(&Did::Words("https://i.example/lighthouse.png".into())));
+    assert!(screen.has("Saved, link copied"), "{:?}", screen.words());
+}
+
+fn both() -> Did {
+    Did::Both(1280, 720, "https://i.example/lighthouse.png".into())
+}
+
+/// Until there's nothing left to do for the link.
+fn until_ready(screen: &mut Screen) {
+    screen.until(|app| app.card.as_ref().is_some_and(|card| card.done.iter().any(|done| done.to_lowercase().contains("link"))));
 }
 
 #[test]
-fn by_itself_it_leaves_the_picture_on_the_clipboard_unless_told_otherwise() {
+fn by_itself_the_link_joins_the_picture_or_takes_its_place() {
     for first in [false, true] {
         let mut screen = linked(|prefs| {
             prefs.flip(Task::Link);
@@ -81,12 +93,100 @@ fn by_itself_it_leaves_the_picture_on_the_clipboard_unless_told_otherwise() {
         });
         shot(&mut screen);
         screen.until(|app| !app.shots.all[0].undo.is_empty());
+        until_ready(&mut screen);
         let did = screen.pc.take();
         assert_eq!(posted(&did), [format!("https://api.imgbb.com/1/upload?key={KEY}")]);
-        assert_eq!(did.iter().any(|did| matches!(did, Did::Words(_))), first);
+        assert_eq!((did.iter().any(|did| matches!(did, Did::Words(_))), did.contains(&both())), (first, !first));
         assert!(did.contains(&Did::Copied(1280, 720)) && screen.app.shots.all[0].ends == 0);
-        assert!(screen.has(if first { "Saved, Link copied" } else { "Copied, Saved, Link ready" }), "{:?}", screen.words());
+        assert!(screen.has(if first { "Saved, link copied" } else { "Saved, picture and link copied" }), "{:?}", screen.words());
     }
+}
+
+/// The link comes when the test says so.
+fn slow(screen: &Screen) -> mpsc::Sender<()> {
+    let (go, wait) = mpsc::channel::<()>();
+    *screen.pc.web.lock().unwrap() = Box::new(move |_| {
+        let _ = wait.recv_timeout(Duration::from_secs(20));
+        Ok(Answer { status: 200, body: br#"{"data": {"url": "https://i.example/lighthouse.png"}}"#.to_vec(), ..Default::default() })
+    });
+    go
+}
+
+#[test]
+fn what_somebody_copied_meanwhile_stays_there() {
+    for asked in [false, true] {
+        for first in [false, true] {
+            let mut screen = linked(|prefs| {
+                prefs.link_first = first;
+                if !asked {
+                    prefs.flip(Task::Link);
+                }
+            });
+            let go = slow(&screen);
+            shot(&mut screen);
+            if asked {
+                press_link(&mut screen);
+            }
+            screen.pc.copy();
+            go.send(()).unwrap();
+            until_ready(&mut screen);
+            let did = screen.pc.take();
+            assert!(!did.iter().any(|did| matches!(did, Did::Words(_) | Did::Both(..))), "{did:?}");
+            // It isn't the picture any more that's there. The link is a press away.
+            assert!(screen.has("Saved, link ready") && screen.has("Copy link"), "{:?}", screen.words());
+            press_link(&mut screen);
+            screen.until(|app| app.toast.is_some());
+            assert!(screen.pc.take().contains(&Did::Words("https://i.example/lighthouse.png".into())));
+        }
+    }
+}
+
+#[test]
+fn something_copied_before_the_button_was_pressed_makes_way() {
+    let mut screen = linked(|_| {});
+    shot(&mut screen);
+    screen.pc.copy();
+    press_link(&mut screen);
+    until_ready(&mut screen);
+    assert!(screen.pc.take().contains(&both()));
+}
+
+#[test]
+fn the_picture_copied_again_meanwhile_still_gets_its_link() {
+    let mut screen = linked(|_| {});
+    let go = slow(&screen);
+    shot(&mut screen);
+    press_link(&mut screen);
+    let taken = screen.app.card.as_ref().unwrap().taken.clone();
+    screen.app.grant(card::Wish::Copy, taken);
+    screen.until(|app| app.toast.is_some());
+    go.send(()).unwrap();
+    until_ready(&mut screen);
+    assert!(screen.pc.take().contains(&both()));
+}
+
+#[test]
+fn a_shot_that_was_not_to_be_copied_is_not_copied_for_its_link() {
+    for tasks in [vec![Task::Save, Task::Card, Task::Link], vec![Task::Save, Task::Path, Task::Card, Task::Link], vec![Task::Words, Task::Card, Task::Link]] {
+        let mut screen = linked(|prefs| prefs.tasks = tasks.clone());
+        shot(&mut screen);
+        until_ready(&mut screen);
+        let did = screen.pc.take();
+        assert!(!did.iter().any(|did| matches!(did, Did::Both(..)) || *did == Did::Words("https://i.example/lighthouse.png".into())), "{did:?}");
+    }
+}
+
+#[test]
+fn from_the_list_only_the_link_is_copied() {
+    let mut screen = linked(|_| {});
+    shot(&mut screen);
+    screen.app.put_card_away();
+    screen.window(Section::Shots);
+    screen.pc.take();
+    let shot = screen.app.shots.all[0].clone();
+    screen.app.grant_shot(card::Wish::Link, &shot);
+    screen.until(|app| app.toast.as_ref().is_some_and(|toast| toast.words == "Link copied"));
+    assert!(screen.pc.take().contains(&Did::Words("https://i.example/lighthouse.png".into())));
 }
 
 #[test]

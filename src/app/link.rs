@@ -9,11 +9,23 @@ use std::sync::atomic::Ordering::Relaxed;
 pub(super) struct Sent {
     pub picture: Arc<RgbaImage>,
     pub app: String,
-    /// Somebody pressed the button, so they're waiting for it.
-    pub by_hand: bool,
+    pub how: How,
+    /// How often the clipboard had changed when it was asked for.
+    pub copies: u32,
+    /// Whether there's a picture that can go on the clipboard with it: a recording can't, and from the list only the file is known.
+    pub whole: bool,
     pub game: bool,
     /// When the link ends, or nought.
     pub ends: u64,
+}
+
+/// How a link was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// Somebody pressed the button, so they're waiting for it.
+    Asked,
+    /// It's made after each shot, and that one is on the clipboard already or not.
+    After { copied: bool },
 }
 
 /// The places while they're being set up: what's typed only counts once it's kept.
@@ -249,12 +261,12 @@ impl App {
 
     // ------------------------------------------------------------ making one
 
-    pub(super) fn make_link(&mut self, taken: Taken, by_hand: bool) {
+    pub(super) fn make_link(&mut self, taken: Taken, how: How) {
         let Some(place) = self.prefs.link_to else { return };
         let now = self.now();
-        if let Some(link) = self.shot_of(taken.saved.as_deref()).or_else(|| self.loose_one(&taken.picture)).and_then(|shot| shot.good_link(now)).map(str::to_owned) {
+        if let Some(link) = self.link_of(&taken).map(str::to_owned) {
             // It's there already.
-            return self.copy_link(link);
+            return self.copy_link(taken.picture, link);
         }
         if self.sending.iter().any(|(picture, file)| Arc::ptr_eq(picture, &taken.picture) || file.is_some() && *file == taken.saved) {
             return;
@@ -265,13 +277,14 @@ impl App {
             card.linking = true;
             card.sent.store(0, Relaxed);
             part = card.sent.clone();
-        } else if self.open && by_hand {
+        } else if self.open && how == How::Asked {
             self.say("Making a link");
         }
         let (prefs, file, ctx) = (self.prefs.clone(), self.keys_file(), self.ctx.clone());
         let days = if place.days().is_empty() { 0 } else { place.nearest(prefs.link_days) };
         let ends = if days > 0 { now + u64::from(days) * 86_400 } else { 0 };
-        let sent = Sent { picture: taken.picture.clone(), app: taken.app.clone(), by_hand, game: taken.game, ends };
+        let sent = Sent { picture: taken.picture.clone(), app: taken.app.clone(), game: taken.game, ends, how, whole: taken.reel.is_none() && !taken.picture.is_empty(),
+            copies: if how == How::Asked { self.machine.copies() } else { taken.copies } };
         // Quitting waits a little for it, or nobody would know how to take it away again.
         self.aside_with(self.saving.clone(), move |machine| {
             let made = || {
@@ -291,19 +304,37 @@ impl App {
         });
     }
 
-    fn copy_link(&mut self, link: String) {
+    /// Only the link, as some programs would rather have the picture if they get both.
+    fn copy_link(&mut self, picture: Arc<RgbaImage>, link: String) {
         let quiet = !self.prefs.to_clips;
-        self.aside(move |machine| News::Said(machine.copy_words(&link, quiet).map(|()| "Link copied")));
+        self.aside(move |machine| {
+            let how = machine.copy_words(&link, quiet).map(|()| "Link copied");
+            News::Recopied(picture, machine.copies(), how)
+        });
+    }
+
+    /// The link of what's on the card, once there is one.
+    pub(super) fn link_of(&self, taken: &Taken) -> Option<&str> {
+        self.shot_of(taken.saved.as_deref()).or_else(|| self.loose_one(&taken.picture))?.good_link(self.now())
     }
 
     pub(super) fn was_linked(&mut self, sent: Sent, made: Result<Link, String>) {
         // It may have been saved since that began.
         let at = self.sending.iter().position(|(picture, _)| Arc::ptr_eq(picture, &sent.picture));
         let file = at.and_then(|at| self.sending.swap_remove(at).1);
-        let copies = sent.by_hand || self.prefs.link_first;
+        // With both there, a place for text gets the link and one for pictures the picture. What was asked for after a shot decides if it
+        // goes there by itself.
+        let both = sent.whole && !self.prefs.link_first;
+        let copies = match sent.how {
+            How::Asked => true,
+            How::After { copied } => self.prefs.link_first || copied && sent.whole,
+        };
+        let mut since = vec![sent.copies];
         if let Some(card) = self.card_of(&sent.picture) {
             card.linking = false;
             card.until = None;
+            // That picture was copied once more since.
+            since.push(card.taken.copies);
         }
         let made = made.and_then(|link| {
             // Written down first: without it nobody could take the picture away again.
@@ -323,25 +354,43 @@ impl App {
                 }
             };
             if copies {
-                self.machine.copy_words(&link.url, !self.prefs.to_clips)?;
+                let (picture, quiet) = (sent.picture.clone(), !self.prefs.to_clips);
+                self.aside_with(self.saving.clone(), move |machine| {
+                    let went = machine.copy_link(&link.url, both.then_some(&*picture), quiet, &since);
+                    News::Onboard(picture, went.map(|went| went.then_some(if both { "Picture and link copied" } else { "Link copied" })))
+                });
             }
             kept
         });
         match made {
+            Ok(()) if copies => {}
             Ok(()) => {
-                let says = if copies { "Link copied" } else { "Link ready" };
                 self.sound(Sound::Copy);
                 if let Some(card) = self.card_of(&sent.picture) {
-                    card.done.retain(|done| !copies || *done != "Copied");
-                    card.done.push(says);
+                    card.done.push("Link ready");
                 } else if self.open {
-                    self.say(says);
+                    self.say("Link ready");
                 }
             }
             Err(why) if self.card.is_some() || self.open => self.say_bad(why),
             // Not over a game, unless it was asked for.
-            Err(_) if sent.game && !sent.by_hand => {}
+            Err(_) if sent.game && sent.how != How::Asked => {}
             Err(why) => self.tell_wrong(why),
+        }
+    }
+
+    /// It was to go on the clipboard. None if something else was copied meanwhile, and then that stays there.
+    pub(super) fn link_is_ready(&mut self, picture: &Arc<RgbaImage>, how: Result<Option<&'static str>, String>) {
+        let copied = match how {
+            Ok(copied) => copied,
+            Err(why) if self.card.is_some() || self.open => return self.say_bad(why),
+            Err(why) => return self.tell_wrong(why),
+        };
+        self.sound(Sound::Copy);
+        if let Some(card) = self.card_of(picture) {
+            card.copied(copied);
+        } else if self.open {
+            self.say(copied.unwrap_or("Link ready"));
         }
     }
 
@@ -416,7 +465,7 @@ impl App {
     }
 
     /// The card, if it's still that shot's.
-    fn card_of(&mut self, picture: &Arc<RgbaImage>) -> Option<&mut Card> {
+    pub(super) fn card_of(&mut self, picture: &Arc<RgbaImage>) -> Option<&mut Card> {
         self.card.as_mut().filter(|card| Arc::ptr_eq(&card.taken.picture, picture))
     }
 

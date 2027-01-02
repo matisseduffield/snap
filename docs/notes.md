@@ -7,7 +7,7 @@
 - **Click** the icon for the popup: every way to take a shot or record, the last ones, and what happens after a shot. **Right-click** for the menu.
 - After a shot a small card shows it, with drawing, copying, reading its text, pinning it on the screen and opening its folder.
 - While drawing on a shot that was taken, **C** crops it: **drag** the frame, **Enter** to crop, **Esc** to go back. What's cropped off stays there until you're done, so a crop can be made wider again.
-- **Link to share**, in the settings, is off until you choose who keeps the pictures: ImgBB, Catbox or Imgur, or a storage of your own (Cloudflare R2 and others that work like Amazon S3) or any address that takes files. **Test** sends a small made-up picture first. Then the card and the list have a link button, and a switch makes one for each shot. For those two, **Smaller files for links** sends a PNG as a WebP: a shot of a screen stays the same to the last dot, one of a game or a photo looks the same. Anyone with the link can see the picture. **Take it offline** in the list deletes it, or opens the page that does, where the place allows it.
+- **Link to share**, in the settings, is off until you choose who keeps the pictures: ImgBB, Catbox or Imgur, or a storage of your own (Cloudflare R2 and others that work like Amazon S3) or any address that takes files. **Test** sends a small made-up picture first. Then the card and the list have a link button, and a switch makes one for each shot. Once it's made, the picture and its link are on the clipboard together: a text box gets the link, a picture program the picture. Many chats take the picture, so the card then has **Copy link** for only the link. **Copy the link, not the picture** leaves the picture out for good. Whatever you copy yourself meanwhile stays. For those two, **Smaller files for links** sends a PNG as a WebP: a shot of a screen stays the same to the last dot, one of a game or a photo looks the same. Anyone with the link can see the picture. **Take it offline** in the list deletes it, or opens the page that does, where the place allows it.
 - **Custom** also opens ShareX's custom uploader files (`.sxcu`), if they send a file and want no words typed in between. Nothing in such a file is run, and the page shows where it sends to before you use it.
 - Every job can have two keys. They're changed in the settings, under Keys.
 
@@ -32,6 +32,8 @@
 Rust 1.95 or newer: `cargo build --release`. The program is `target\release\snap.exe`. `cargo test --workspace` runs the tests, also on Linux.
 
 `SNAP_PICTURES=<folder> SNAP_DESK=<a 1920x1080 png> cargo test pictures -- --ignored` draws every page without a window, on a made-up desktop.
+
+`cargo test the_real_clipboard -- --ignored`, on Windows, tries the real clipboard, and replaces what's on it.
 
 `cargo run --example upload_here` is a small place for pictures on your own PC, to try links without sending anything anywhere.
 

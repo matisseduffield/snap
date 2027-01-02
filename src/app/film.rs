@@ -281,7 +281,7 @@ impl App {
         if prefs.does(Task::Show) && again.is_none() {
             self.machine.show(&file);
         }
-        let taken = Taken { picture: Arc::new(made.first), app, saved: Some(file), reel: Some((long, made.bytes)), game, ..Default::default() };
+        let taken = Taken { picture: Arc::new(made.first), app, saved: Some(file), reel: Some((long, made.bytes)), game, copies: self.machine.copies(), ..Default::default() };
         let sent = (prefs.does(Task::Link) && self.takes(taken.saved.as_deref())).then(|| taken.clone());
         if (again.is_some() || prefs.does(Task::Card) && !game || prefs.asks() || made.but.is_some() || wrong.is_some()) && !self.open {
             self.lay_card(Card::of(&self.ctx, taken, copied, None, false));
@@ -294,7 +294,7 @@ impl App {
             self.say(but);
         }
         if let Some(taken) = sent {
-            self.make_link(taken, false);
+            self.make_link(taken, super::How::After { copied });
         }
     }
 

@@ -325,8 +325,39 @@ fn grab(pointer: bool, hide_secrets: bool) -> Result<Grab, String> {
 
 // ------------------------------------------------------------ the clipboard
 
-/// Fills the clipboard with all of these at once: the number of each format, and its bytes.
+/// What Snap put there last: its own number for it, and how often the clipboard had changed by then.
+static LAST: Mutex<(u64, u32)> = Mutex::new((0, 0));
+
+/// Whether the clipboard, which is open, is still as it was at one of these counts. Windows may count once more when it makes another
+/// format of a picture for somebody, so Snap's own copies are also known by their number.
+unsafe fn still_there(since: &[u32]) -> bool {
+    let (mine, then) = *LAST.lock().unwrap();
+    let now = unsafe { GetClipboardSequenceNumber() };
+    now != 0 && since.contains(&now) || mine != 0 && since.contains(&then) && unsafe { number_there() } == Some(mine)
+}
+
+unsafe fn number_there() -> Option<u64> {
+    unsafe {
+        let memory = GetClipboardData(format(OWN));
+        if memory.is_null() || GlobalSize(memory) < 8 {
+            return None;
+        }
+        let from = GlobalLock(memory).cast::<u64>();
+        let number = (!from.is_null()).then(|| from.read_unaligned());
+        GlobalUnlock(memory);
+        number
+    }
+}
+
+const OWN: &str = "Snap copy";
+
 fn put(what: &[(u32, Vec<u8>)]) -> Result<(), String> {
+    put_if(what, None).map(|_| ())
+}
+
+/// Fills the clipboard with all of these at once: the number of each format, and its bytes. With `since` only if nothing else was copied
+/// after that, or else it says false.
+fn put_if(what: &[(u32, Vec<u8>)], since: Option<&[u32]>) -> Result<bool, String> {
     const BUSY: &str = "Something else is using the clipboard";
     unsafe {
         // It belongs to a window, or some programs aren't told that it changed.
@@ -341,9 +372,18 @@ fn put(what: &[(u32, Vec<u8>)]) -> Result<(), String> {
             DestroyWindow(owner);
             return Err(BUSY.into());
         }
+        // Nobody else can change it while it's open.
+        if since.is_some_and(|since| !still_there(since)) {
+            CloseClipboard();
+            DestroyWindow(owner);
+            return Ok(false);
+        }
         EmptyClipboard();
         let mut went = true;
-        for (format, bytes) in what {
+        // Another Snap, or the same one started again, has other numbers.
+        let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |time| time.as_nanos() as u64);
+        let number = time ^ u64::from(std::process::id()) << 48;
+        for (format, bytes) in what.iter().chain(&[(format(OWN), number.to_le_bytes().to_vec())]) {
             let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
             let to = if memory.is_null() { null_mut() } else { GlobalLock(memory) };
             if to.is_null() {
@@ -358,8 +398,9 @@ fn put(what: &[(u32, Vec<u8>)]) -> Result<(), String> {
             }
         }
         CloseClipboard();
+        *LAST.lock().unwrap() = (number, GetClipboardSequenceNumber());
         DestroyWindow(owner);
-        if went { Ok(()) } else { Err("Couldn’t copy that".into()) }
+        if went { Ok(true) } else { Err("Couldn’t copy that".into()) }
     }
 }
 
@@ -368,6 +409,30 @@ fn format(name: &str) -> u32 {
 }
 
 pub(crate) fn copy_picture(picture: &RgbaImage, quiet: bool) -> Result<(), String> {
+    let mut what = of_picture(picture)?;
+    if quiet {
+        what.extend(hush());
+    }
+    put(&what)
+}
+
+/// The picture comes first: programs that go by the order, such as Word, take what they know that's nearest to the top.
+fn copy_link(link: &str, picture: Option<&RgbaImage>, quiet: bool, since: &[u32]) -> Result<bool, String> {
+    let mut what = picture.map_or(Ok(Vec::new()), of_picture)?;
+    what.push(of_words(link));
+    if quiet {
+        what.extend(hush());
+    }
+    put_if(&what, Some(since))
+}
+
+fn of_words(words: &str) -> (u32, Vec<u8>) {
+    const CF_UNICODETEXT: u32 = 13;
+    let words = words.replace("\r\n", "\n").replace('\n', "\r\n");
+    (CF_UNICODETEXT, wide(&words).iter().flat_map(|c| c.to_le_bytes()).collect())
+}
+
+fn of_picture(picture: &RgbaImage) -> Result<Vec<(u32, Vec<u8>)>, String> {
     use image::ImageEncoder;
     const CF_DIB: u32 = 8;
     let (w, h) = picture.dimensions();
@@ -390,14 +455,9 @@ pub(crate) fn copy_picture(picture: &RgbaImage, quiet: bool) -> Result<(), Strin
         }
         dib.resize(start + line, 0);
     }
-    let mut what = vec![(format("PNG"), png), (CF_DIB, dib)];
-    if quiet {
-        what.extend(hush());
-    }
-    put(&what)
+    Ok(vec![(format("PNG"), png), (CF_DIB, dib)])
 }
 
-/// What tells programs that watch the clipboard to leave this one alone.
 /// The file as Explorer copies it: where it is, after a head that says how that's written.
 fn copy_file(file: &Path, quiet: bool) -> Result<(), String> {
     const CF_HDROP: u32 = 15;
@@ -410,14 +470,13 @@ fn copy_file(file: &Path, quiet: bool) -> Result<(), String> {
     put(&all)
 }
 
+/// What tells programs that watch the clipboard to leave this one alone.
 fn hush() -> [(u32, Vec<u8>); 2] {
     ["ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory"].map(|name| (format(name), vec![0; 4]))
 }
 
 fn copy_words(words: &str, quiet: bool) -> Result<(), String> {
-    const CF_UNICODETEXT: u32 = 13;
-    let words = words.replace("\r\n", "\n").replace('\n', "\r\n");
-    let mut what = vec![(CF_UNICODETEXT, wide(&words).iter().flat_map(|c| c.to_le_bytes()).collect())];
+    let mut what = vec![of_words(words)];
     if quiet {
         what.extend(hush());
     }
@@ -538,6 +597,14 @@ impl Machine for Pc {
 
     fn copy_words(&self, words: &str, quiet: bool) -> Result<(), String> {
         copy_words(words, quiet)
+    }
+
+    fn copy_link(&self, link: &str, picture: Option<&RgbaImage>, quiet: bool, since: &[u32]) -> Result<bool, String> {
+        copy_link(link, picture, quiet, since)
+    }
+
+    fn copies(&self) -> u32 {
+        unsafe { GetClipboardSequenceNumber() }
     }
 
     fn read(&self, picture: &RgbaImage) -> Result<Vec<String>, String> {
@@ -716,4 +783,70 @@ impl Machine for Pc {
 /// Whether one of these is held down.
 fn held(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.into()) < 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn there(number: u32) -> Option<Vec<u8>> {
+        unsafe {
+            while OpenClipboard(null_mut()) == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let memory = GetClipboardData(number);
+            let bytes = (!memory.is_null()).then(|| {
+                let bytes = std::slice::from_raw_parts(GlobalLock(memory).cast::<u8>(), GlobalSize(memory)).to_vec();
+                GlobalUnlock(memory);
+                bytes
+            });
+            CloseClipboard();
+            bytes
+        }
+    }
+
+    fn words() -> Option<String> {
+        let bytes = there(13)?;
+        let wide: Vec<u16> = bytes.chunks_exact(2).map(|two| u16::from_le_bytes([two[0], two[1]])).take_while(|one| *one != 0).collect();
+        Some(String::from_utf16(&wide).unwrap())
+    }
+
+    /// `cargo test the_real_clipboard -- --ignored`
+    #[test]
+    #[ignore = "it takes over what's on the clipboard"]
+    fn the_real_clipboard() {
+        // All of it stays out of Clips.
+        const LINK: &str = "https://i.example/lighthouse.webp";
+        let picture = RgbaImage::from_fn(30, 20, |x, y| image::Rgba([x as u8 * 8, y as u8 * 12, 90, 255]));
+        let same = || there(format("PNG")).is_some_and(|png| image::load_from_memory(&png).unwrap().to_rgba8() == picture);
+        let count = || unsafe { GetClipboardSequenceNumber() };
+        copy_picture(&picture, true).unwrap();
+        let first = count();
+        assert!(same() && words().is_none());
+        // Somebody looks at it in another form, which Windows then makes.
+        unsafe {
+            while OpenClipboard(null_mut()) == 0 {}
+            assert!(!GetClipboardData(2).is_null());
+            CloseClipboard();
+        }
+        assert_eq!(copy_link(LINK, Some(&picture), true, &[first]), Ok(true));
+        assert!(same() && words().as_deref() == Some(LINK) && there(8).is_some());
+        // In the order in which they were put there.
+        let order: Vec<u32> = unsafe {
+            while OpenClipboard(null_mut()) == 0 {}
+            let all = std::iter::successors(Some(EnumClipboardFormats(0)), |last| Some(EnumClipboardFormats(*last))).take_while(|one| *one != 0).collect();
+            CloseClipboard();
+            all
+        };
+        assert_eq!(order[..3], [format("PNG"), 8, 13]);
+        // That one is too old by now, and so is any after somebody copied something.
+        assert_eq!(copy_link("no", None, true, &[first]), Ok(false));
+        let second = count();
+        copy_words("something else", true).unwrap();
+        assert_eq!(copy_link(LINK, Some(&picture), true, &[first, second]), Ok(false));
+        assert!(words().as_deref() == Some("something else") && !same());
+        // Only the link.
+        assert_eq!(copy_link(LINK, None, true, &[count()]), Ok(true));
+        assert!(words().as_deref() == Some(LINK) && !same() && there(format("ExcludeClipboardContentFromMonitorProcessing")).is_some());
+    }
 }

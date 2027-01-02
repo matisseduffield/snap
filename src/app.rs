@@ -47,6 +47,7 @@ mod window;
 use card::Card;
 use cover::Cover;
 use film::Film;
+use link::How;
 use popup_page::square;
 use parts::*;
 
@@ -80,6 +81,8 @@ pub struct Taken {
     pub reel: Option<(u32, u64)>,
     /// It worked, but not quite.
     pub note: Option<String>,
+    /// How often the clipboard had changed when Snap was last done with it for this one.
+    pub copies: u32,
 }
 
 /// What became of a shot.
@@ -112,6 +115,10 @@ enum News {
     Tall(Result<Long, String>),
     /// A shot was sent to where links are made.
     Linked(link::Sent, Result<snap::share::Link, String>),
+    /// What's on the clipboard now that this shot has a link. None if something else was copied meanwhile.
+    Onboard(Arc<RgbaImage>, Result<Option<&'static str>, String>),
+    /// Somebody wanted the picture, or only its link. And how often the clipboard had changed after that.
+    Recopied(Arc<RgbaImage>, u32, Result<&'static str, String>),
     /// What came of sending a made-up picture.
     Tested(Result<String, String>),
     /// An upload file was opened. None if nobody chose one.
@@ -516,6 +523,7 @@ impl App {
         self.aside_with(held, move |machine| {
             let mut taken = taken;
             let mut done = Done::default();
+            taken.copies = machine.copies();
             let try_it = |result: Result<(), String>, wrong: &mut Option<String>| {
                 let went = result.is_ok();
                 if let Err(why) = result {
@@ -525,6 +533,7 @@ impl App {
             };
             if prefs.does(Task::Copy) {
                 done.copied = try_it(machine.copy_picture(&taken.picture, !prefs.to_clips), &mut done.wrong);
+                taken.copies = machine.copies();
             }
             if saves {
                 match save(machine, &prefs, &taken, prefs.does(Task::SaveAs), at) {
@@ -545,6 +554,7 @@ impl App {
                         let words = lines.join(if prefs.join { " " } else { "\n" });
                         if try_it(machine.copy_words(&words, !prefs.to_clips), &mut done.wrong) {
                             done.words = Some(words);
+                            taken.copies = machine.copies();
                         }
                     }
                     Ok(_) => _ = try_it(Err("No text there".into()), &mut done.wrong),
@@ -554,6 +564,7 @@ impl App {
             if let Some(file) = &taken.saved {
                 if prefs.does(Task::Path) {
                     try_it(machine.copy_words(&file.to_string_lossy(), !prefs.to_clips), &mut done.wrong);
+                    taken.copies = machine.copies();
                 }
                 if prefs.does(Task::Show) {
                     machine.show(file);
@@ -565,6 +576,7 @@ impl App {
 
     fn carried(&mut self, mut taken: Taken, mut done: Done, first: bool) {
         let asks = self.prefs.asks();
+        let copied = done.copied;
         let note = taken.note.take();
         if let Some(mut shot) = done.shot.take() {
             let file = shot.file.clone();
@@ -601,7 +613,8 @@ impl App {
         } else {
             // By now the card may be that of another shot.
             if let Some(card) = self.card.as_mut().filter(|card| Arc::ptr_eq(&card.taken.picture, &taken.picture)) {
-                card.taken = taken;
+                // It may have been copied since that began.
+                card.taken = Taken { copies: card.taken.copies, ..taken };
             }
             self.say("Saved");
         }
@@ -611,7 +624,7 @@ impl App {
             self.say(note);
         }
         if let Some(taken) = sent {
-            self.make_link(taken, false);
+            self.make_link(taken, How::After { copied });
         }
     }
 
@@ -692,6 +705,14 @@ impl App {
                 News::Scrolled(high) => self.scrolled(high),
                 News::Tall(long) => self.tall(long),
                 News::Linked(sent, made) => self.was_linked(sent, made),
+                News::Onboard(picture, how) => self.link_is_ready(&picture, how),
+                News::Recopied(picture, copies, how) => {
+                    if let (Some(card), Ok(words)) = (self.card_of(&picture), &how) {
+                        card.taken.copies = copies;
+                        card.copied(Some(words));
+                    }
+                    let _ = self.tell.send(News::Said(how));
+                }
                 News::Tested(how) => self.was_tested(how),
                 News::Place(found) => self.place_found(found),
                 News::Undone(file, how) => self.was_undone(&file, how),
@@ -803,7 +824,7 @@ impl App {
         let at = self.now();
         if taken.reel.is_some() {
             if wish == Wish::Link {
-                self.make_link(taken, true);
+                self.make_link(taken, How::Asked);
             } else if let Some(file) = taken.saved {
                 self.grant_film(wish, &file);
             }
@@ -811,9 +832,12 @@ impl App {
         }
         match wish {
             Wish::Play | Wish::Bin | Wish::Cut => {}
-            Wish::Link => self.make_link(taken, true),
+            Wish::Link => self.make_link(taken, How::Asked),
             Wish::Draw => self.draw_on(taken),
-            Wish::Copy => self.aside(move |machine| News::Said(machine.copy_picture(&taken.picture, !prefs.to_clips).map(|()| "Copied"))),
+            Wish::Copy => self.aside(move |machine| {
+                let how = machine.copy_picture(&taken.picture, !prefs.to_clips).map(|()| "Copied");
+                News::Recopied(taken.picture, machine.copies(), how)
+            }),
             Wish::Pin => {
                 self.machine.pin((*taken.picture).clone(), taken.at, pin_look(&prefs));
                 self.sound(Sound::Pin);
@@ -846,7 +870,7 @@ impl App {
         if wish == card::Wish::Link {
             // The file is sent as it is.
             let reel = shot.is_film().then_some((shot.long, 0));
-            return self.make_link(Taken { saved: Some(shot.file.clone()), reel, ..Default::default() }, true);
+            return self.make_link(Taken { saved: Some(shot.file.clone()), reel, ..Default::default() }, How::Asked);
         }
         let file = shot.file.clone();
         self.aside(move |_| {

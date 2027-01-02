@@ -162,7 +162,7 @@ pub struct Prefs {
     pub link_to: Option<Place>,
     /// How many days they last. Nought is for good.
     pub link_days: u32,
-    /// One that's made by itself takes the place of the picture on the clipboard.
+    /// Only the link is copied. Otherwise the picture is there with it.
     pub link_first: bool,
     /// A PNG goes there as a WebP, which is far smaller. Not every place takes those, so it's off until somebody wants it.
     pub link_small: bool,

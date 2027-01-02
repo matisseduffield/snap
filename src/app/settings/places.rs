@@ -76,7 +76,6 @@ impl App {
                 if rows.switch(Icon::Zap, "Make a link for each shot", &mut on) {
                     self.prefs.flip(Task::Link);
                 }
-                rows.off = !on;
                 rows.switch(Icon::Copy, "Copy the link, not the picture", &mut self.prefs.link_first);
             });
             stack.right("What’s sent", |rows| {

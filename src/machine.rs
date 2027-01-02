@@ -117,6 +117,11 @@ pub trait Machine: Send + Sync {
     /// `quiet` keeps it out of what watches the clipboard, such as Clips.
     fn copy_picture(&self, picture: &RgbaImage, quiet: bool) -> Result<(), String>;
     fn copy_words(&self, words: &str, quiet: bool) -> Result<(), String>;
+    /// The link, and the picture with it: whoever takes text gets the one, whoever takes pictures the other. Only if the clipboard is
+    /// still as it was at one of these counts. False if something else was copied since, which stays.
+    fn copy_link(&self, link: &str, picture: Option<&RgbaImage>, quiet: bool, since: &[u32]) -> Result<bool, String>;
+    /// Counts every change of the clipboard, whoever makes it.
+    fn copies(&self) -> u32;
     /// The file itself, the way Explorer copies one.
     fn copy_file(&self, file: &Path, quiet: bool) -> Result<(), String>;
     /// One line for each line on the picture.
@@ -185,7 +190,7 @@ pub fn known_as() -> &'static str {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Did { Copied(u32, u32), Words(String), Hushed, Pinned(u32, u32, (i32, i32)), Unpinned, Showed(PathBuf), Opened(PathBuf), Binned(PathBuf), Heard(usize), Moved(i32, i32), Filmed(Wanted), Paused(bool), Listened(bool, bool), Wheeled(i32), CopiedFile(PathBuf), Edged(Option<Box2>), Browsed(String), Sent(Ask) }
+pub enum Did { Copied(u32, u32), Words(String), Both(u32, u32, String), Hushed, Pinned(u32, u32, (i32, i32)), Unpinned, Showed(PathBuf), Opened(PathBuf), Binned(PathBuf), Heard(usize), Moved(i32, i32), Filmed(Wanted), Paused(bool), Listened(bool, bool), Wheeled(i32), CopiedFile(PathBuf), Edged(Option<Box2>), Browsed(String), Sent(Ask) }
 
 /// A PC that isn't there. What's done to it is only written down.
 pub struct MadeUp {
@@ -203,6 +208,8 @@ pub struct MadeUp {
     pub picked: Mutex<Option<PathBuf>>,
     /// Whether it starts with Windows.
     pub along: Mutex<bool>,
+    /// How often something was copied. Somebody else may too.
+    pub copies: std::sync::atomic::AtomicU32,
 }
 
 /// Answers what's sent.
@@ -261,13 +268,18 @@ impl Default for MadeUp {
         };
         static MANY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let many = MANY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { grab, did: Arc::default(), folder: std::env::temp_dir().join(format!("snap-made-up-{}-{many}", std::process::id())), taken: Vec::new(), next: Mutex::default(), page: None, ways: Ways::default(), web: Mutex::new(Box::new(kind_web)), picked: Mutex::default(), along: Mutex::default() }
+        Self { grab, did: Arc::default(), folder: std::env::temp_dir().join(format!("snap-made-up-{}-{many}", std::process::id())), taken: Vec::new(), next: Mutex::default(), page: None, ways: Ways::default(), web: Mutex::new(Box::new(kind_web)), picked: Mutex::default(), along: Mutex::default(), copies: 1.into() }
     }
 }
 
 impl MadeUp {
     fn did(&self, did: Did) {
         self.did.lock().unwrap().push(did);
+    }
+
+    /// Somebody copies something.
+    pub fn copy(&self) {
+        self.copies.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn take(&self) -> Vec<Did> {
@@ -285,6 +297,7 @@ impl Machine for MadeUp {
         Ok(self.grab.clone())
     }
     fn copy_picture(&self, picture: &RgbaImage, _: bool) -> Result<(), String> {
+        self.copy();
         self.did(Did::Copied(picture.width(), picture.height()));
         Ok(())
     }
@@ -292,10 +305,28 @@ impl Machine for MadeUp {
         if quiet {
             self.did(Did::Hushed);
         }
+        self.copy();
         self.did(Did::Words(words.into()));
         Ok(())
     }
+    fn copy_link(&self, link: &str, picture: Option<&RgbaImage>, quiet: bool, since: &[u32]) -> Result<bool, String> {
+        if !since.contains(&self.copies()) {
+            return Ok(false);
+        }
+        match picture {
+            Some(picture) => {
+                self.copy();
+                self.did(Did::Both(picture.width(), picture.height(), link.into()));
+            }
+            None => self.copy_words(link, quiet)?,
+        }
+        Ok(true)
+    }
+    fn copies(&self) -> u32 {
+        self.copies.load(std::sync::atomic::Ordering::Relaxed)
+    }
     fn copy_file(&self, file: &Path, _: bool) -> Result<(), String> {
+        self.copy();
         self.did(Did::CopiedFile(file.into()));
         Ok(())
     }

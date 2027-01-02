@@ -296,8 +296,9 @@ fn pictures() {
             save("k1b card sending", &screen);
             screen.app.card.as_mut().unwrap().linking = false;
             let taken = screen.app.card.as_ref().unwrap().taken.clone();
-            screen.app.make_link(taken, true);
-            screen.until(|app| app.card.as_ref().is_some_and(|card| card.done.contains(&"Link copied")));
+            screen.app.make_link(taken, How::Asked);
+            screen.until(|app| app.card.as_ref().is_some_and(|card| card.done.contains(&"Picture and link copied")));
+            screen.wait(0.5);
             save("k2 card with its link", &screen);
             screen.app.put_card_away();
             filled(&mut screen);
@@ -433,4 +434,24 @@ fn clear(screen: &Screen, scale: f32) -> RgbaImage {
         let part = |at: usize| if solid == 0 { 0 } else { (u32::from(on[at]) * 255 / u32::from(solid)).min(255) as u8 };
         image::Rgba([part(0), part(1), part(2), solid])
     })
+}
+
+#[test]
+#[ignore = "only when pictures are wanted"]
+fn only_the_card_with_its_link() {
+    for (name, asked, other) in [("l1 both", true, false), ("l2 something else was copied", false, true)] {
+        let mut screen = Screen::on(desk(), 2.0);
+        screen.app.prefs.link_to = Some(Place::Catbox);
+        let picture = image::imageops::crop_imm(&screen.pc.grab.picture, 186, 224, 660, 380).to_image();
+        screen.app.carry(Taken { picture: Arc::new(picture), at: (0, 0), app: "Browser".into(), ..Default::default() });
+        screen.until(|app| app.card.is_some());
+        let taken = screen.app.card.as_ref().unwrap().taken.clone();
+        if other {
+            screen.pc.copy();
+        }
+        screen.app.make_link(taken, if asked { How::Asked } else { How::After { copied: true } });
+        screen.until(|app| app.card.as_ref().is_some_and(|card| card.done.iter().any(|done| done.contains("ink"))));
+        screen.wait(0.5);
+        save(name, &screen);
+    }
 }
