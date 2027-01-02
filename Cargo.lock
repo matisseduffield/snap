@@ -2722,8 +2722,11 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 name = "renew"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "libc",
  "serde",
  "serde_json",
+ "ureq",
  "windows-sys 0.61.2",
 ]
 
@@ -3191,7 +3194,7 @@ dependencies = [
 
 [[package]]
 name = "snap"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "eframe",
  "gif",

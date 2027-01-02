@@ -185,6 +185,7 @@ fn hold(all: Vec<(&'static str, Vec<u8>)>) -> Option<()> {
     if line.get_selection_owner(board).ok()?.reply().ok()?.owner != window {
         return None;
     }
+    popup::platform::board_is_from(window);
     std::thread::spawn(move || {
         while let Ok(event) = line.wait_for_event() {
             match event {

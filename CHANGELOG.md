@@ -1,5 +1,11 @@
 # What's new in Snap
 
+## 0.10.1 · 2 January 2027
+On Linux, new versions can come by themselves
+- Snap asks once how you'd like them: automatically, just tell you, or never. Nothing goes online before you answer
+- Each one is checked before it's put in place, and the old one comes back if the new one doesn't start
+- Nothing changes on Windows
+
 ## 0.10.0 · 2 January 2027
 Picture and link are copied together
 - Once a shot has its link, both are copied: text boxes get the link, picture programs the picture
